@@ -44,7 +44,7 @@ import numpy as np
 MODEL_URL = "https://storage.googleapis.com/quickdraw-models/sketchRNN/{size}/{name}.{kind}.json"
 MODEL_SIZE = os.environ.get("SKETCH_RNN_SIZE", "large_models")
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "sketch_rnn_cache")
-MAX_MODELS_IN_MEMORY = 8
+MAX_MODELS_IN_MEMORY = 12  # at least RAW_CANDIDATES, so a random-subject duel turn fits
 N_MIXTURE = 20
 
 Polyline = list[tuple[float, float]]

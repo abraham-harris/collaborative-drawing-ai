@@ -123,7 +123,7 @@ take longer because it downloads and loads the checkpoint.
 ```
 `image` holds the whole canvas. `actions` lists the human's pen strokes this turn; `contextActions` includes accepted strokes from earlier rounds for model context.
 
-`mode` is `"complete"` (the default), `"continue"`, or `"greedy"`. `subjectSource` is `"recognize"` (the default) or `"random"`. `greedyObjective` is `"novelty-value"` (the default) or `"audra"`. `variation` is `"latent"` (drawing-aware VAE models, the default) or `"handoff"` (decoder-only models). For Complete and Continue the server picks two different subjects. `greedyIterations` (1–30, default 10) is how many candidates Greedy tries.
+`mode` is `"complete"` (the default), `"continue"`, or `"greedy"`. `subjectSource` is `"recognize"` (the default) or `"random"`. `greedyObjective` is `"novelty-value"` (the default) or `"audra"`. `variation` is `"latent"` (drawing-aware VAE models, the default) or `"handoff"` (decoder-only models). For Complete and Continue the server returns the two most visually different of 10 options. `greedyIterations` (1–30, default 10) is how many candidates Greedy tries.
 
 Response: `{ "candidates": [{ "image": "data:image/png;base64,...", "mode": "complete", "aiActions": [ ... ], "message": "..." }, { ... }], "report": { ... } }`. Greedy returns a single candidate, which the page keeps without asking.
 
@@ -142,6 +142,8 @@ The **AI partner** switch selects Complete or Continue for both AI choices, or G
 |---|---|---|
 | **Complete** | `complete_model.py` | SketchRNN treats the human's strokes as the start of a subject and adds separate strokes. |
 | **Continue** | `continue_model.py` | SketchRNN extends the ends of the human's lines. |
+
+For Complete and Continue, the AI draws 10 options (`RAW_CANDIDATES` in `ai_model.py`) and offers the two that look most different: each option's rendered drawing is embedded with HOG features (as in `evaluation/variety_metric.py`), and the pair with the largest cosine distance is kept. With recognition, all 10 draw the recognized subject with different variations; with random subjects, each is a different subject (their models load in parallel). The console's `variety` line shows the kept pair's distance against the average pair. A warm turn takes about 2 s (Complete) to 4 s (Continue).
 | **Greedy** | `greedy_model.py` (run by `ai_model._greedy`) | The AI may draw only as many px of line as the human drew this turn. It generates **Candidates** (default 10) alternatives in one batch: half add new strokes, half extend one of the human's strokes, at temperatures from cautious (0.2) to adventurous (0.9). With recognition they all draw the recognized subject, most of them blended with another reading (below); with random subjects they're spread across 3. **Picks by** chooses the winner: *Novelty × value* (default, below) or *AuDrA only* (highest AuDrA score). |
 
 Where the drawings come from:

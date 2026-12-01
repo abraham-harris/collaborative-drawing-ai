@@ -115,6 +115,9 @@ export interface TurnReport {
   /** Each returned drawing: its ink, and AuDrA scores for the whole drawing with it and its strokes alone. */
   options?: { ink: number; strokes: number; after?: number; aiOnly?: number }[];
   scoringError?: string;
+  /** Complete / Continue: how many options were drawn, and the HOG embedding distance of the
+   *  two kept (the most different pair) versus the average pair. */
+  variety?: { candidates: number; distance: number; averageDistance: number };
   /** How subjects were picked: recognized from the drawing, or random (recognition off,
    *  blank canvas, or recognizer unavailable). */
   subjectsFrom?: 'recognized' | 'off' | 'blank' | 'unavailable';

@@ -81,6 +81,15 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
     out.push({ key: 'drew', label: 'drawing', text });
   }
 
+  if (r.variety) {
+    out.push({
+      key: 'variety',
+      label: 'variety',
+      text: `${r.variety.candidates} drawn · offered the 2 most different`
+        + ` (HOG distance ${r.variety.distance.toFixed(2)} vs ${r.variety.averageDistance.toFixed(2)} average)`,
+    });
+  }
+
   const g = r.greedy;
   if (g && g.candidates.length) {
     const scored = g.candidates.some((c) => c.score != null);
