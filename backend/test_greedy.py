@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 import ai_model
-from drawing_models import MODELS, DrawingContext, greedy_model, strokes_from_actions
+from drawing_models import MODELS, DrawingContext, blend, greedy_model, strokes_from_actions
 from drawing_models.sketch_rnn import SketchRNN
 from drawing_models.strokes import Stroke, ink_length, path_length, trim_to_length
 
@@ -89,20 +89,26 @@ class InkLimitTests(unittest.TestCase):
 
 
 class GreedySelectionTests(unittest.TestCase):
-    def make_ctx(self, scorer):
+    def make_ctx(self, scorer, objective="audra"):
         strokes = strokes_from_actions([line_action(300, 300, 500, 300)])
         return DrawingContext.build(blank(), strokes, "cat", rng=random.Random(0), ink_budget=200,
-                                    iterations=4, subjects=["cat"], scorer=scorer)
+                                    iterations=4, subjects=["cat"], scorer=scorer, objective=objective)
 
-    def fake_candidates(self, subject, n, temps, ctx, human, budget, nrng):
+    def fake_candidates(self, subject, n, temps, ctx, human, budget, nrng, strengths=None):
         return [{"subject": subject, "strategy": "complete", "extends": None, "temperature": t,
-                 "lines": [[(100, 100 + 50 * i), (300, 100 + 50 * i)]], "ink": 200.0}
+                 "lines": [[(100, 100 + 50 * i), (300, 100 + 50 * i)]], "ink": 200.0, "k": 0.3,
+                 "alternate": None, "fraction": 0.0}
                 for i, t in enumerate(temps)]
 
-    def test_keeps_highest_scoring_candidate_and_reports_average(self):
+    def run_greedy(self, ctx, surprise=(1.0, 1.0, 1.0, 1.0), recog=(None,) * 4):
+        with (patch.object(greedy_model, "_generate_candidates", self.fake_candidates),
+              patch.object(greedy_model, "_surprises", lambda *a: list(surprise)),
+              patch.object(greedy_model, "_recognizability", lambda *a: list(recog))):
+            return greedy_model.generate(ctx)
+
+    def test_audra_objective_keeps_highest_audra_and_reports_average(self):
         ctx = self.make_ctx(lambda images: [0.2, 0.7, 0.4, 0.5][: len(images)])
-        with patch.object(greedy_model, "_generate_candidates", self.fake_candidates):
-            strokes, _ = greedy_model.generate(ctx)
+        strokes, _ = self.run_greedy(ctx, surprise=(9, 0, 0, 0))
         g = ctx.report["greedy"]
         self.assertTrue(all("subject" not in c for c in g["candidates"]))
         self.assertEqual(g["chosenIndex"], 1)
@@ -116,11 +122,49 @@ class GreedySelectionTests(unittest.TestCase):
             raise RuntimeError("no checkpoint")
 
         ctx = self.make_ctx(broken)
-        with patch.object(greedy_model, "_generate_candidates", self.fake_candidates):
-            strokes, message = greedy_model.generate(ctx)
+        strokes, message = self.run_greedy(ctx)
         self.assertTrue(strokes)
         self.assertIn("no checkpoint", ctx.report["greedy"]["scoringError"])
         self.assertIn("unscored", message)
+
+    def test_novelty_value_balances_surprise_against_value(self):
+        # Candidate 0: best AuDrA, boring. 1: most surprising, worst value. 2: good at both.
+        ctx = self.make_ctx(lambda images: [0.9, 0.1, 0.8, 0.3][: len(images)], objective="novelty-value")
+        self.run_greedy(ctx, surprise=(0.0, 5.0, 4.0, 1.0), recog=(0.9, 0.1, 0.8, 0.2))
+        g = ctx.report["greedy"]
+        self.assertEqual(g["objective"], "novelty-value")
+        self.assertEqual(g["chosenIndex"], 2)
+        c = g["candidates"]
+        self.assertAlmostEqual(c[0]["value"], 1.0)
+        self.assertAlmostEqual(c[0]["novelty"], 0.0)
+        self.assertAlmostEqual(c[1]["novelty"], 1.0)
+        self.assertGreater(c[2]["creativity"], max(c[0]["creativity"], c[1]["creativity"]))
+
+    def test_novelty_value_without_audra_uses_recognizability_and_surprise(self):
+        ctx = self.make_ctx(None, objective="novelty-value")
+        self.run_greedy(ctx, surprise=(0.0, 3.0, 2.0, 1.0), recog=(0.2, 0.1, 0.9, 0.3))
+        self.assertEqual(ctx.report["greedy"]["chosenIndex"], 2)
+
+
+class BlendTests(unittest.TestCase):
+    def test_handoff_keeps_most_of_the_first_reading_and_stays_in_budget(self):
+        model = tiny_sketch_rnn(3)
+        rows = [[[(100.0, 300.0), (400.0, 300.0)]], [[(100.0, 350.0), (400.0, 350.0)]]]
+        with patch.object(blend.sketch_rnn, "load", lambda name: model):
+            out = blend.handoff(rows, [[(50.0, 50.0), (60.0, 60.0)]], ["tiger", None], [0.4, 0.4],
+                                budget=200, k=0.5, temperatures=[0.5, 0.5], width=800, height=600,
+                                nrng=np.random.default_rng(0))
+        blended, plain = out
+        # The first reading keeps 60% of the ink; the alternate continues the same stroke from there.
+        self.assertEqual(blended[0][:2], [(100.0, 300.0), (220.0, 300.0)])
+        self.assertLessEqual(sum(path_length(s) for s in blended), 200 + 1e-6)
+        # No alternate: just trimmed to the budget.
+        self.assertEqual(plain, [[(100.0, 350.0), (300.0, 350.0)]])
+
+    def test_no_alternates_means_no_change_beyond_trimming(self):
+        rows = [[[(0.0, 0.0), (50.0, 0.0)]]]
+        out = blend.handoff(rows, [], [None], [0.0], 500, 1.0, [0.5], 800, 600, np.random.default_rng(0))
+        self.assertEqual(out, rows)
 
 
 class TurnReportTests(unittest.TestCase):

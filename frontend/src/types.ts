@@ -50,9 +50,19 @@ export interface SubmitPayload {
   greedyIterations: number;
   /** Where the AI's subjects come from: interpretations of the drawing, or random. */
   subjectSource: SubjectSource;
+  /** How Greedy picks among its candidates. */
+  greedyObjective: GreedyObjective;
+  /** Which SketchRNN models draw. */
+  variation: Variation;
 }
 
 export type SubjectSource = 'recognize' | 'random';
+
+/** How Greedy picks among its candidates. */
+export type GreedyObjective = 'novelty-value' | 'audra';
+
+/** Which SketchRNN models draw: VAE guided by the drawing ('latent') or decoder-only ('handoff'). */
+export type Variation = 'latent' | 'handoff';
 
 export interface AICandidate {
   /** The combined human + AI drawing as a PNG data URL. */
@@ -78,6 +88,18 @@ export interface GreedyCandidate {
   ink: number;
   /** AuDrA score of the whole drawing with this candidate added (null if unscored). */
   score: number | null;
+  /** How clearly the drawing with this candidate reads as the subject (recognizer probability). */
+  recognizability: number | null;
+  /** How unexpected the candidate's strokes are to the subject's SketchRNN (mean negative log-likelihood). */
+  surprise: number;
+  /** value (AuDrA + recognizability) and novelty (surprise), each scaled 0–1 within the turn, and their combination. */
+  value: number;
+  novelty: number;
+  creativity: number;
+  /** Part of the ink handed to another reading of the drawing (alternate hidden with random subjects). */
+  blend: { alternate: string | null; fraction: number } | null;
+  /** Drawing-aware models: how far this candidate's latent vector was mixed away from the drawing's (0–1). */
+  strength: number;
 }
 
 /** What happened during one AI turn (see backend/server.py and ai_model.py). Times are seconds. */
@@ -93,21 +115,29 @@ export interface TurnReport {
   /** Each returned drawing: its ink, and AuDrA scores for the whole drawing with it and its strokes alone. */
   options?: { ink: number; strokes: number; after?: number; aiOnly?: number }[];
   scoringError?: string;
+  /** How subjects were picked: recognized from the drawing, or random (recognition off,
+   *  blank canvas, or recognizer unavailable). */
+  subjectsFrom?: 'recognized' | 'off' | 'blank' | 'unavailable';
+  /** What each returned option set out to draw. */
+  subjects?: string[];
   /** What the recognizer thinks the drawing is (only when subjects come from recognition). */
   recognition?: {
     guesses: { subject: string; probability: number }[];
-    /** The interpretation each returned option drew. */
-    optionSubjects?: string[];
+    /** For each option: the other reading that finished part of it, and (drawing-aware
+     *  models) how far its latent vector was mixed away from the drawing's own (0–1). */
+    variations?: ({ alternate?: string; fraction?: number; strength?: number } | null)[];
   };
   greedy?: {
     iterations: number;
+    objective?: GreedyObjective;
+    averageSurprise?: number;
     candidates: GreedyCandidate[];
     averageScore?: number | null;
     chosenIndex?: number;
     chosenScore?: number | null;
     scoringError?: string;
   };
-  timings: Partial<Record<'total' | 'recognize' | 'model' | 'generate' | 'renderCandidates' | 'scoreCandidates' | 'render' | 'scoreDrawing', number>>;
+  timings: Partial<Record<'total' | 'recognize' | 'model' | 'generate' | 'blend' | 'novelty' | 'renderCandidates' | 'scoreCandidates' | 'render' | 'scoreDrawing', number>>;
 }
 
 export type Phase = 'human' | 'ai' | 'choose' | 'done';

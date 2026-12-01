@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import sketch_rnn
+from . import latent, sketch_rnn
 from .canvas import DrawingContext, place_object
 from .strokes import Point, Stroke, simplify
 
@@ -50,8 +50,8 @@ def finish(model: sketch_rnn.SketchRNN, lines: list[list[Point]], k: float, ctx:
 
 
 def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
-    model = sketch_rnn.load(ctx.subject)
     nrng = np.random.default_rng(ctx.rng.getrandbits(63))
+    model, k = latent.drawing_model(ctx, nrng)
     name = ctx.subject.replace("_", " ")
     style = ctx.ai_style()
 
@@ -61,9 +61,6 @@ def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
             return [], ""
         return [Stroke(points=p, **style) for p in placed], f"Nothing to finish yet, so I started a {name}."
 
-    # Scale: canvas px per model unit, so the human's drawing reads as most of a full doodle.
-    x0, y0, x1, y1 = ctx.user_box()
-    k = sketch_rnn.canvas_scale(model, max(x1 - x0, y1 - y0), min(ctx.width, ctx.height), nrng)
     lines = finish(model, [simplify(s.points, 1.5) for s in ctx.strokes], k, ctx, nrng)
     if not lines:
         return [], ""

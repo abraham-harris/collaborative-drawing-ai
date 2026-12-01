@@ -19,7 +19,7 @@ import math
 
 import numpy as np
 
-from . import sketch_rnn
+from . import latent, sketch_rnn
 from .canvas import DrawingContext
 from .complete_model import finish, start_in_open_space
 from .strokes import Point, Stroke, path_length, simplify
@@ -63,8 +63,8 @@ def _extend(model: sketch_rnn.SketchRNN, lines: list[list[Point]], k: float, ctx
 
 
 def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
-    model = sketch_rnn.load(ctx.subject)
     nrng = np.random.default_rng(ctx.rng.getrandbits(63))
+    model, k = latent.drawing_model(ctx, nrng)
     name = ctx.subject.replace("_", " ")
     style = ctx.ai_style()
 
@@ -74,8 +74,6 @@ def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
             return [], ""
         return [Stroke(points=p, **style) for p in placed], f"Nothing to continue yet, so I started a {name}."
 
-    x0, y0, x1, y1 = ctx.user_box()
-    k = sketch_rnn.canvas_scale(model, max(x1 - x0, y1 - y0), min(ctx.width, ctx.height), nrng)
     human = [simplify(s.points, 1.5) for s in ctx.strokes]
 
     # 1. Extend the human's strokes, each with the whole drawing in the model's memory.

@@ -13,22 +13,21 @@ from drawing_models.subjects import SUBJECTS
 GUESSES = [("cat", 0.6), ("tiger", 0.2), ("lion", 0.1), ("dog", 0.05), ("owl", 0.03), ("bee", 0.01)]
 
 
-class ChooseSubjectsTests(unittest.TestCase):
-    def test_picks_distinct_plausible_subjects(self):
-        picked = recognizer.choose_subjects(GUESSES, 3, random.Random(0))
+class ChooseAlternatesTests(unittest.TestCase):
+    def test_alternates_are_other_plausible_readings(self):
+        picked = recognizer.choose_alternates(GUESSES, 3, random.Random(0))
         self.assertEqual(len(set(picked)), 3)
-        self.assertTrue(set(picked) <= {"cat", "tiger", "lion", "dog", "owl"})  # "bee" is under 2%
+        self.assertNotIn("cat", picked)  # the top guess is the main subject, not an alternate
+        self.assertTrue(set(picked) <= {"tiger", "lion", "dog", "owl"})  # "bee" is under 2%
 
-    def test_most_obvious_guess_is_down_weighted_but_possible(self):
-        firsts = Counter(recognizer.choose_subjects(GUESSES, 1, random.Random(i))[0] for i in range(4000))
-        # Without the penalty "cat" would be picked ~61% of the time; with it, ~35%.
-        self.assertLess(firsts["cat"] / 4000, 0.45)
-        self.assertGreater(firsts["cat"], 0)
-        self.assertGreater(firsts["tiger"], firsts["dog"])
+    def test_likelier_readings_are_picked_more_often(self):
+        firsts = Counter(recognizer.choose_alternates(GUESSES, 1, random.Random(i))[0] for i in range(4000))
+        self.assertGreater(firsts["tiger"], firsts["lion"])
+        self.assertGreater(firsts["lion"], firsts["dog"])
 
-    def test_returns_fewer_when_few_guesses_are_plausible(self):
+    def test_confident_recognition_still_gets_one_alternate(self):
         confident = [("cat", 0.97), ("dog", 0.01), ("owl", 0.01)]
-        self.assertEqual(recognizer.choose_subjects(confident, 3, random.Random(0)), ["cat"])
+        self.assertEqual(recognizer.choose_alternates(confident, 3, random.Random(0)), ["dog"])
 
 
 class RasterizeTests(unittest.TestCase):
@@ -45,25 +44,28 @@ class RasterizeTests(unittest.TestCase):
 
 
 @unittest.skipUnless(recognizer.available(), "recognizer.npz not trained yet")
-class PickSubjectsTests(unittest.TestCase):
+class PlanSubjectsTests(unittest.TestCase):
     def setUp(self):
         self.strokes = strokes_from_actions([{"tool": "brush", "points": [
             {"x": 300 + 100 * np.cos(t), "y": 300 + 100 * np.sin(t)} for t in np.linspace(0, 6.3, 40)]}])
 
-    def test_recognized_subjects_come_first_then_random_fill(self):
+    def test_top_guess_first_then_other_guesses_then_random(self):
         report = {"timings": {}}
-        picked = ai_model.pick_subjects(self.strokes, 6, random.Random(0), True, report)
+        order, alternates, recognized = ai_model.plan_subjects(self.strokes, 7, random.Random(0), True, report)
         guesses = [g["subject"] for g in report["recognition"]["guesses"]]
-        self.assertEqual(len(set(picked)), 6)
-        self.assertIn(picked[0], guesses)
+        self.assertTrue(recognized)
+        self.assertEqual(order[:len(guesses)], guesses)
+        self.assertEqual(len(set(order)), 7)
+        self.assertTrue(alternates and set(alternates) <= set(guesses[1:]))
         self.assertIn("recognize", report["timings"])
 
     def test_random_when_recognition_is_off_or_canvas_blank(self):
         for strokes, recognize in ((self.strokes, False), ([], True)):
             report = {"timings": {}}
-            picked = ai_model.pick_subjects(strokes, 3, random.Random(0), recognize, report)
-            self.assertEqual(len(picked), 3)
-            self.assertTrue(set(picked) <= set(SUBJECTS))
+            order, alternates, recognized = ai_model.plan_subjects(strokes, 3, random.Random(0), recognize, report)
+            self.assertEqual(len(order), 3)
+            self.assertTrue(set(order) <= set(SUBJECTS))
+            self.assertEqual((alternates, recognized), ([], False))
             self.assertNotIn("recognition", report)
 
 

@@ -1,4 +1,4 @@
-import type { AIMode, SubjectSource } from './types';
+import type { AIMode, GreedyObjective, SubjectSource, Variation } from './types';
 
 /** Path length available to each participant on each turn, in canvas pixels. */
 export const INK_LIMIT = 300;
@@ -13,6 +13,24 @@ export const SUBJECT_SOURCES: { id: SubjectSource; label: string }[] = [
   { id: 'random', label: 'Random' },
 ];
 export const DEFAULT_SUBJECT_SOURCE: SubjectSource = 'recognize';
+
+/** Which SketchRNN models draw (editable on the page). */
+export const VARIATIONS: { id: Variation; label: string; description: string }[] = [
+  {
+    id: 'latent',
+    label: 'Drawing-aware (VAE)',
+    description: "SketchRNN's VAE encodes your drawing and is guided by that encoding; variations mix it toward a random one",
+  },
+  { id: 'handoff', label: 'Drawing-only', description: 'Decoder-only SketchRNN models, which just read your strokes' },
+];
+export const DEFAULT_VARIATION: Variation = 'latent';
+
+/** How Greedy picks its candidate (editable on the page). */
+export const GREEDY_OBJECTIVES: { id: GreedyObjective; label: string; description: string }[] = [
+  { id: 'novelty-value', label: 'Novelty × value', description: 'Balance surprise (to SketchRNN) against AuDrA and recognizability' },
+  { id: 'audra', label: 'AuDrA only', description: "Highest AuDrA creativity rating (the original Greedy)" },
+];
+export const DEFAULT_GREEDY_OBJECTIVE: GreedyObjective = 'novelty-value';
 
 /** How many candidates Greedy generates and ranks by creativity (editable on the page). */
 export const DEFAULT_GREEDY_ITERATIONS = 10;

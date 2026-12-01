@@ -4,9 +4,9 @@ A small CNN (trained by training/train_recognizer.py on Quick, Draw!'s 28x28
 bitmaps) scores the drawing against the 95 subjects the AI can draw. It runs in
 numpy, so recognition needs no PyTorch and takes a few milliseconds.
 
-`choose_subjects` then deliberately avoids always taking the top guess: it
-samples among the top few interpretations, with the most likely one down-weighted,
-so the AI sometimes "sees" the drawing as something else.
+The AI draws what the drawing most looks like, then varies it: `choose_alternates`
+picks other plausible readings (sampled by probability from the next few
+guesses), and blend.py hands part of the AI's ink to their models.
 """
 
 from __future__ import annotations
@@ -26,11 +26,9 @@ WEIGHTS = Path(__file__).with_name("recognizer.npz")
 # 28x28 frame, lines ~1.6 px wide, drawn at 10x and averaged down.
 SIZE, FIT, SCALE, LINE_WIDTH = 28, 26, 10, 16
 
-# Subject choice: consider the top guesses that are at least this likely...
+# Alternate readings: the top few guesses that are at least this likely.
 TOP_K = 5
 MIN_PROBABILITY = 0.02
-# ...and make the single most likely guess this much less likely to be picked.
-OBVIOUS_WEIGHT = 0.35
 
 
 def rasterize(strokes: list[list[Point]]) -> np.ndarray:
@@ -105,14 +103,12 @@ def recognize(strokes: list[list[Point]]) -> list[tuple[str, float]]:
     return _default().predict(rasterize(strokes))
 
 
-def choose_subjects(guesses: list[tuple[str, float]], n: int, rng: random.Random) -> list[str]:
-    """Pick n different subjects among the top guesses, by probability, with the most
-    obvious one down-weighted. Returns fewer than n if there aren't enough plausible guesses."""
-    pool = [(s, p) for s, p in guesses[:TOP_K] if p >= MIN_PROBABILITY] or guesses[:1]
-    weights = [p * (OBVIOUS_WEIGHT if i == 0 else 1.0) for i, (_, p) in enumerate(pool)]
+def choose_alternates(guesses: list[tuple[str, float]], n: int, rng: random.Random) -> list[str]:
+    """Up to n other plausible readings of the drawing (not the top guess), picked at
+    random in proportion to probability. They finish part of the AI's ink (blend.py)."""
+    pool = [(s, p) for s, p in guesses[1:TOP_K] if p >= MIN_PROBABILITY] or guesses[1:2]
     chosen: list[str] = []
     while pool and len(chosen) < n:
-        i = rng.choices(range(len(pool)), weights=weights)[0]
+        i = rng.choices(range(len(pool)), weights=[p for _, p in pool])[0]
         chosen.append(pool.pop(i)[0])
-        weights.pop(i)
     return chosen

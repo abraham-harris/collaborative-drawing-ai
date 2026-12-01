@@ -19,6 +19,13 @@ const px = (n: number | undefined) => (n == null ? '—' : `${Math.round(n)} px`
 const signed = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(3)}`;
 const modeLabel = (id: string) => AI_MODES.find((m) => m.id === id)?.label ?? id;
 const subjectLabel = (s: string) => s.replace(/_/g, ' ');
+/** "a cat", "an owl". */
+const a = (s: string) => `${/^[aeiou]/i.test(s) ? 'an' : 'a'} ${subjectLabel(s)}`;
+const NOT_ANALYZED: Record<string, string> = {
+  off: 'not analyzed (Subjects: Random) · picking random subjects',
+  blank: 'nothing to analyze yet (blank canvas) · picking random subjects',
+  unavailable: 'recognizer unavailable · picking random subjects',
+};
 
 function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string; text: string }[] {
   const out = [];
@@ -34,46 +41,78 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
       + (r.inkBudget != null ? ` · limit ${px(r.inkBudget)}` : ''),
   });
 
+  // What the AI analyzed the drawing as.
   const rec = r.recognition;
-  if (rec) {
+  const pct = (p: number) => `${Math.round(p * 100)}%`;
+  if (rec && rec.guesses.length) {
+    const [top, ...rest] = rec.guesses;
     out.push({
       key: 'sees',
-      label: 'sees',
-      text: rec.guesses.map((g) => `${subjectLabel(g.subject)} ${Math.round(g.probability * 100)}%`).join(' · '),
+      label: 'analyzed',
+      text: `looks most like ${a(top.subject)} (${pct(top.probability)})`
+        + (rest.length ? ` · also ${rest.map((g) => `${subjectLabel(g.subject)} ${pct(g.probability)}`).join(', ')}` : ''),
     });
-    const drew = rec.optionSubjects ?? [];
-    if (drew.length) {
-      out.push({
-        key: 'drew',
-        label: 'drew',
-        // In a duel, keep the choice blind: reveal the interpretations after it's made.
-        text: isDuel && kept == null
-          ? 'two interpretations — shown after you choose'
-          : drew.map((s, i) => (isDuel ? `option ${i + 1}${i === kept ? ' (kept)' : ''}: ` : '') + subjectLabel(s)
-            + (s === rec.guesses[0]?.subject ? ' (top guess)' : '')).join(' · '),
-      });
+  } else if (r.subjectsFrom && r.subjectsFrom !== 'recognized') {
+    out.push({ key: 'sees', label: 'analyzed', text: NOT_ANALYZED[r.subjectsFrom] });
+  }
+
+  // What it's attempting to draw. In a duel, anything that differs between the two
+  // options stays hidden until the player chooses, so the choice is blind.
+  const subjects = r.subjects ?? [];
+  if (subjects.some(Boolean)) {
+    const blind = isDuel && kept == null;
+    const detail = (s: string, i: number) => {
+      const v = rec?.variations?.[i];
+      return subjectLabel(s)
+        + (v?.strength != null ? ` (variation ${v.strength.toFixed(2)})` : '')
+        + (v?.alternate && v.fraction
+          ? `, with ${pct(v.fraction)} of the ink finished as ${a(v.alternate)}` : '');
+    };
+    let text: string;
+    if (!isDuel) {
+      text = detail(subjects[0], 0);
+    } else if (blind) {
+      text = new Set(subjects).size === 1
+        ? `${a(subjects[0])}, two variations · details shown after you choose`
+        : 'two different subjects · shown after you choose';
+    } else {
+      text = subjects.map((s, i) => `option ${i + 1}${i === kept ? ' (kept)' : ''}: ${detail(s, i)}`).join(' · ');
     }
+    out.push({ key: 'drew', label: 'drawing', text });
   }
 
   const g = r.greedy;
   if (g && g.candidates.length) {
     const scored = g.candidates.some((c) => c.score != null);
     const chosen = g.chosenIndex != null ? g.candidates[g.chosenIndex] : undefined;
+    const byAudra = g.objective === 'audra';
     out.push({
       key: 'greedy',
       label: 'greedy',
-      text: `${g.candidates.length} generated`
-        + (scored ? ` · average ${score(g.averageScore)} · chosen #${(g.chosenIndex ?? 0) + 1} ${score(g.chosenScore)}` : ' · unscored')
-        + (chosen ? ` (${chosen.strategy}, temp ${chosen.temperature.toFixed(2)})` : '')
+      text: `${g.candidates.length} generated · picked by ${byAudra ? 'AuDrA only' : 'novelty × value'}`
+        + (scored ? ` · AuDrA average ${score(g.averageScore)}, chosen ${score(g.chosenScore)}` : ' · AuDrA unscored')
+        + (g.averageSurprise != null && chosen ? ` · surprise average ${g.averageSurprise.toFixed(2)}, chosen ${chosen.surprise.toFixed(2)}` : '')
         + (g.scoringError ? ` · ${g.scoringError}` : ''),
     });
-    if (scored) {
+    if (chosen) {
       out.push({
-        key: 'candidates',
-        label: 'scores',
-        text: g.candidates.map((c, i) => (i === g.chosenIndex ? `[${score(c.score)}]` : score(c.score))).join(' '),
+        key: 'chosen',
+        label: 'chosen',
+        text: `#${(g.chosenIndex ?? 0) + 1}: ${chosen.strategy}, temp ${chosen.temperature.toFixed(2)}`
+          + (chosen.strength ? `, variation ${chosen.strength.toFixed(2)}` : '')
+          + (chosen.blend ? `, ${Math.round(chosen.blend.fraction * 100)}% blended` : '')
+          + ` · value ${chosen.value.toFixed(2)} · novelty ${chosen.novelty.toFixed(2)}`
+          + (chosen.recognizability != null ? ` · reads as subject ${Math.round(chosen.recognizability * 100)}%` : ''),
       });
     }
+    out.push({
+      key: 'candidates',
+      label: byAudra ? 'AuDrA' : 'creativity',
+      text: g.candidates.map((c, i) => {
+        const v = byAudra ? score(c.score) : c.creativity.toFixed(2);
+        return i === g.chosenIndex ? `[${v}]` : v;
+      }).join(' '),
+    });
   }
 
   // AuDrA for the whole drawing. In a duel, wait until the player has chosen so the

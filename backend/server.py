@@ -87,14 +87,15 @@ def turn():
             iterations=iterations,
             report=report,
             recognize=payload.get("subjectSource", "recognize") != "random",
+            objective="audra" if payload.get("greedyObjective") == "audra" else "novelty-value",
+            variation="handoff" if payload.get("variation") == "handoff" else "latent",
         )
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 502
     score_options(image, [(result, ai_actions) for result, _message, ai_actions, _subject in results], report)
-    if "recognition" in report:
-        # Which interpretation each option drew. The page reveals this only after the
-        # player chooses; with random subjects it's never sent (as in the original duel).
-        report["recognition"]["optionSubjects"] = [subject for *_rest, subject in results]
+    # What each option set out to draw. In a duel the page reveals anything that differs
+    # between the options only after the player chooses, so the choice stays blind.
+    report["subjects"] = [subject for *_rest, subject in results]
     report.setdefault("timings", {})["total"] = time.perf_counter() - start
 
     return jsonify({"candidates": [

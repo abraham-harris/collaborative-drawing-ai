@@ -1,5 +1,7 @@
-import { AI_MODES, MAX_GREEDY_ITERATIONS, MAX_TURNS, SUBJECT_SOURCES } from '../config';
-import type { AIMode, SubjectSource } from '../types';
+import {
+  AI_MODES, GREEDY_OBJECTIVES, MAX_GREEDY_ITERATIONS, MAX_TURNS, SUBJECT_SOURCES, VARIATIONS,
+} from '../config';
+import type { AIMode, GreedyObjective, SubjectSource, Variation } from '../types';
 
 interface Props {
   mode: AIMode;
@@ -15,6 +17,10 @@ interface Props {
   settingsDisabled: boolean;
   subjectSource: SubjectSource;
   onSubjectSourceChange: (source: SubjectSource) => void;
+  objective: GreedyObjective;
+  onObjectiveChange: (objective: GreedyObjective) => void;
+  variation: Variation;
+  onVariationChange: (variation: Variation) => void;
 }
 
 /** Parse a number input, clamped to [min, max]; null while the field is empty or invalid. */
@@ -25,7 +31,8 @@ function clampInput(value: string, min: number, max: number): number | null {
 }
 
 export default function ModeSelector({ mode, onChange, disabled, totalTurns, minTurns, onTotalTurnsChange,
-  iterations, onIterationsChange, settingsDisabled, subjectSource, onSubjectSourceChange }: Props) {
+  iterations, onIterationsChange, settingsDisabled, subjectSource, onSubjectSourceChange,
+  objective, onObjectiveChange, variation, onVariationChange }: Props) {
   const current = AI_MODES.find((m) => m.id === mode);
   return (
     <div className="mode-bar">
@@ -47,6 +54,13 @@ export default function ModeSelector({ mode, onChange, disabled, totalTurns, min
           {SUBJECT_SOURCES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
         </select>
       </label>
+      <label className="subject-select" title={VARIATIONS.find((v) => v.id === variation)?.description}>
+        <span className="mode-title">Models</span>
+        <select value={variation} disabled={disabled}
+          onChange={(e) => onVariationChange(e.target.value as Variation)}>
+          {VARIATIONS.map((v) => <option key={v.id} value={v.id} title={v.description}>{v.label}</option>)}
+        </select>
+      </label>
       <label className="number-setting" title="How many turns you and the AI take; Finish drawing ends early">
         <span className="mode-title">Turns</span>
         <input type="number" min={minTurns} max={MAX_TURNS} value={totalTurns} disabled={settingsDisabled}
@@ -63,6 +77,15 @@ export default function ModeSelector({ mode, onChange, disabled, totalTurns, min
               const n = clampInput(e.target.value, 1, MAX_GREEDY_ITERATIONS);
               if (n !== null) onIterationsChange(n);
             }} />
+        </label>
+      )}
+      {mode === 'greedy' && (
+        <label className="subject-select" title="How Greedy chooses which candidate to keep">
+          <span className="mode-title">Picks by</span>
+          <select value={objective} disabled={disabled}
+            onChange={(e) => onObjectiveChange(e.target.value as GreedyObjective)}>
+            {GREEDY_OBJECTIVES.map((o) => <option key={o.id} value={o.id} title={o.description}>{o.label}</option>)}
+          </select>
         </label>
       )}
       {current && <p className="mode-description">{current.description}</p>}

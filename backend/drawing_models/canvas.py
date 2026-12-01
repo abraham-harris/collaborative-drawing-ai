@@ -59,6 +59,17 @@ class DrawingContext:
     # How many alternatives Greedy generates, and the subjects it may spread them across.
     iterations: int = 10
     subjects: list[str] = field(default_factory=list)
+    # True if `subject` is what the drawing was recognized as (vs. picked at random).
+    recognized: bool = False
+    # Other plausible readings of the drawing, which may finish part of the AI's ink (blend.py).
+    alternates: list[str] = field(default_factory=list)
+    # How Greedy picks its candidate: "novelty-value" or "audra".
+    objective: str = "novelty-value"
+    # "latent": SketchRNN's VAE, guided by an encoding of the drawing (latent.py);
+    # "handoff": the decoder-only models. `strength` is the latent variation dial (0-1).
+    variation: str = "handoff"
+    strength: float = 0.0
+    encodings: dict = field(default_factory=dict, repr=False)
     # Creativity scorer for models that rank candidates (None if unavailable).
     scorer: Scorer | None = None
     # Details a model wants to report back to the UI's console (JSON-serializable).
