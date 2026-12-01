@@ -5,8 +5,9 @@ AI draws what the drawing most looks like, and varies it by handing part of its
 ink to the model for another plausible reading (drawing_models/blend.py). On a
 blank canvas, or with recognition off, subjects are random and not blended.
 
-- Complete / Continue (the dueling_artists design): two limited-ink alternatives
-  with distinct subjects; the human chooses one to keep.
+- Complete / Continue (the dueling_artists design): the AI draws RAW_CANDIDATES
+  limited-ink alternatives and offers the two that look most different (HOG
+  embedding distance); the human chooses one to keep.
 - Greedy: the AI tries many alternatives limited to the ink the human drew this
   turn and returns the one AuDrA rates most creative, so there's nothing to choose.
 
@@ -19,15 +20,19 @@ import logging
 import os
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from PIL import Image
 
 import numpy as np
+from skimage.color import rgb2gray
+from skimage.feature import hog
+from sklearn.metrics.pairwise import cosine_similarity
 
 from drawing_models import (DEFAULT_MODE, MODELS, SUBJECTS, DrawingContext, Stroke, recognizer,
                             render, stroke_to_action, strokes_from_actions)
-from drawing_models import blend, latent
+from drawing_models import blend, latent, sketch_rnn
 from drawing_models.canvas import Scorer
 from drawing_models.strokes import dist, ink_length, simplify
 
@@ -35,7 +40,13 @@ log = logging.getLogger(__name__)
 
 
 INK_LIMIT = 300.0
-MAX_SUBJECT_ATTEMPTS = 6
+# Complete / Continue: generate RAW_CANDIDATES options, then keep the two that look
+# most different (HOG embedding distance, as in evaluation/variety_metric.py).
+RAW_CANDIDATES = 10
+MAX_SUBJECT_ATTEMPTS = 15
+EMBED_SIZE = (256, 256)
+# Models loaded (downloaded the first time) in parallel before a duel turn's candidates are drawn.
+PARALLEL_LOADS = 8
 # Greedy: how many candidates it tries, and how many random subjects it spreads them across.
 DEFAULT_ITERATIONS = 10
 GREEDY_SUBJECTS = 3
@@ -74,6 +85,37 @@ def trim_strokes(strokes: list[Stroke], limit: float = INK_LIMIT) -> list[Stroke
                                meta=stroke.meta.copy()))
     return kept
 
+def _embed(image: Image.Image) -> np.ndarray:
+    """Same HOG embedding as evaluation/variety_metric.py's embed_image_hog,
+    adapted to take an in-memory image instead of loading one from disk."""
+    arr = np.asarray(image.convert("RGB").resize(EMBED_SIZE))
+    gray = rgb2gray(arr)
+    return hog(gray, orientations=9, pixels_per_cell=(16, 16),
+               cells_per_block=(2, 2), feature_vector=True)
+
+
+def _most_different_pair(images: list[Image.Image]) -> tuple[tuple[int, int], float, float]:
+    """((i, j), distance, average distance): the two images whose HOG embeddings are
+    furthest apart (cosine distance), and the average over all pairs for comparison."""
+    embeddings = np.stack([_embed(image) for image in images])
+    dist_matrix = 1.0 - cosine_similarity(embeddings)
+    n = len(images)
+    best_pair = (0, 1)
+    best_distance = -1.0
+    for i in range(n):
+        for j in range(i + 1, n):
+            if dist_matrix[i, j] > best_distance:
+                best_distance = dist_matrix[i, j]
+                best_pair = (i, j)
+    average = float(dist_matrix[np.triu_indices(n, k=1)].mean())
+    return best_pair, float(best_distance), average
+
+
+def _pick_most_different(candidates, keep=2):
+    """Given a list of (image, message, actions, subject) tuples, return the
+    `keep` of them whose rendered images are most different from each other."""
+    (i, j), _, _ = _most_different_pair([c[0] for c in candidates])
+    return [candidates[i], candidates[j]]
 
 def _audra_scorer() -> Scorer | None:
     """AuDrA's batch scorer, or None if it's turned off (AUDRA_SCORE_TURNS=0) or not installed."""
@@ -110,6 +152,21 @@ def plan_subjects(strokes: list[Stroke], n: int, rng: random.Random, recognize: 
     return rng.sample(SUBJECTS, n), [], False
 
 
+def _preload(subjects: list[str], variation: str) -> None:
+    """Load the subjects' SketchRNN models in parallel. Failures are ignored here;
+    they surface (and that subject is skipped) when it's drawn."""
+    kind = "vae" if variation == "latent" else "gen"
+
+    def load(subject: str) -> None:
+        try:
+            sketch_rnn.load(subject, kind)
+        except Exception:  # noqa: BLE001
+            pass
+    if len(subjects) > 1:
+        with ThreadPoolExecutor(min(PARALLEL_LOADS, len(subjects))) as pool:
+            list(pool.map(load, subjects))
+
+
 def _blend_option(ctx: DrawingContext, ai_strokes: list[Stroke], alternate: str, fraction: float,
                   rng: random.Random) -> list[Stroke]:
     """Hand `fraction` of a duel option's ink to the `alternate` reading's model."""
@@ -136,12 +193,13 @@ def generate_drawing(
     objective: str = "novelty-value",
     variation: str = "latent",
 ) -> list[tuple[Image.Image, str, list[dict[str, Any]], str]]:
-    """Return two candidates with distinct subjects, both in the chosen mode.
+    """Return two candidates in the chosen mode: the two most visually different of
+    RAW_CANDIDATES tries (HOG embedding distance).
 
     Greedy returns a single candidate instead (see `_greedy`). `iterations` and
     `scorer` only affect Greedy; `objective` ("novelty-value" or "audra") is how Greedy
-    picks. With `recognize`, both options draw what the drawing most looks like, each
-    finished by a different alternate reading; otherwise subjects are random. Pass a
+    picks. With `recognize`, every try draws what the drawing most looks like, varied
+    and finished by alternate readings; otherwise each try is a different random subject. Pass a
     `report` dict to collect ink, recognition, and timings. `variation` "latent" draws with
     SketchRNN's VAE guided by the drawing (drawing_models/latent.py); "handoff" uses the
     decoder-only models.
@@ -162,42 +220,70 @@ def generate_drawing(
     report["inkBudget"] = INK_LIMIT
     start = time.perf_counter()
     candidates = []
+    changes = []  # each candidate's variation, for the console
     errors = []
+    failed = set()
     order, alternates, recognized = plan_subjects(strokes, min(MAX_SUBJECT_ATTEMPTS, len(SUBJECTS)), rng,
                                                   recognize, report)
     if recognized:
-        order = [order[0]] + order  # both options draw the top guess (varied by blending)
-    for subject in order:
-        strength = rng.uniform(*latent.DUEL_STRENGTH) if variation == "latent" else 0.0
-        ctx = DrawingContext.build(image, strokes, subject, rng=random.Random(rng.getrandbits(64)),
+        # Every candidate draws the top guess, each varied differently (variation dial,
+        # blending); the other guesses are fallbacks if it can't draw.
+        order = [order[0]] * (RAW_CANDIDATES - 1) + order
+
+    def attempt(subject: str, seed: int, strength: float, alternate: str | None, fraction: float):
+        """One candidate: (rendered image, message, actions, subject) and its variation,
+        or None if it drew nothing."""
+        job_rng = random.Random(seed)
+        ctx = DrawingContext.build(image, strokes, subject, rng=random.Random(job_rng.getrandbits(64)),
                                    variation=variation, strength=strength)
+        ai_strokes, _ = MODELS[mode](ctx)
+        change = None
+        if alternate and ai_strokes:
+            ai_strokes = _blend_option(ctx, ai_strokes, alternate, fraction, job_rng)
+            change = {"alternate": alternate, "fraction": fraction}
+        limited = trim_strokes(ai_strokes)
+        if not limited:
+            return None
+        candidate = (render(image, limited, ctx.mask), "The AI added to your drawing.",
+                     [stroke_to_action(s) for s in limited], subject)
+        return candidate, ({**(change or {}), "strength": strength} if variation == "latent" else change)
+
+    # With random subjects a turn needs up to RAW_CANDIDATES different models: load
+    # (and on first use download) them in parallel. Drawing itself stays sequential;
+    # numpy already uses several cores per candidate.
+    _preload(list(dict.fromkeys(order[:RAW_CANDIDATES] + (alternates if recognized else []))), variation)
+    for subject in order:
+        if len(candidates) == RAW_CANDIDATES:
+            break
+        if subject in failed:
+            continue
+        alternate = alternates[len(candidates) % len(alternates)] if recognized and alternates else None
+        strength = rng.uniform(*latent.DUEL_STRENGTH) if variation == "latent" else 0.0
+        fraction = rng.uniform(*blend.DUEL_RANGE) if alternate else 0.0
         try:
-            ai_strokes, _ = MODELS[mode](ctx)
-            change = None
-            if recognized and alternates and ai_strokes:
-                alternate = alternates[len(candidates) % len(alternates)]
-                fraction = rng.uniform(*blend.DUEL_RANGE)
-                ai_strokes = _blend_option(ctx, ai_strokes, alternate, fraction, rng)
-                change = {"alternate": alternate, "fraction": fraction}
+            result = attempt(subject, rng.getrandbits(64), strength, alternate, fraction)
         except Exception as exc:  # noqa: BLE001 -- try another subject
             log.exception("drawing model %r failed for %r", mode, subject)
             errors.append(f"{subject}: {exc}")
+            failed.add(subject)
             continue
-        limited = trim_strokes(ai_strokes)
-        if limited:
-            if recognized:
-                report["recognition"].setdefault("variations", []).append(
-                    {**(change or {}), "strength": strength} if variation == "latent" else change)
-            message = "The AI added to your drawing."
-            candidates.append((render(image, limited, ctx.mask), message,
-                               [stroke_to_action(s) for s in limited], subject))
-            if len(candidates) == 2:
-                timings["model"] = time.perf_counter() - start
-                return candidates
-        else:
+        if result is None:
             errors.append(f"{subject}: drew nothing")
-    log.warning("Could not make two AI choices: %s", "; ".join(errors))
-    raise RuntimeError("The AI couldn't make two choices this turn")
+            continue
+        candidates.append(result[0])
+        changes.append(result[1])
+    timings["model"] = time.perf_counter() - start
+    if len(candidates) < 2:
+        log.warning("Could not make two AI choices: %s", "; ".join(errors))
+        raise RuntimeError("The AI couldn't make two choices this turn")
+
+    t = time.perf_counter()
+    (i, j), distance, average = _most_different_pair([c[0] for c in candidates])
+    timings["variety"] = time.perf_counter() - t
+    report["variety"] = {"candidates": len(candidates), "distance": distance, "averageDistance": average}
+    if recognized:
+        report["recognition"]["variations"] = [changes[i], changes[j]]
+    return [candidates[i], candidates[j]]
 
 
 def _greedy(image: Image.Image, strokes: list[Stroke], subjects: list[str], alternates: list[str],
