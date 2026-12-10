@@ -4,9 +4,8 @@ A small CNN (trained by training/train_recognizer.py on Quick, Draw!'s 28x28
 bitmaps) scores the drawing against the 95 subjects the AI can draw. It runs in
 numpy, so recognition needs no PyTorch and takes a few milliseconds.
 
-The AI draws what the drawing most looks like, then varies it: `choose_alternates`
-picks other plausible readings (sampled by probability from the next few
-guesses), and blend.py hands part of the AI's ink to their models.
+Each turn, `choose_subject` picks what the AI draws: usually what the drawing
+most looks like (the obvious reading), sometimes another plausible guess.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ WEIGHTS = Path(__file__).with_name("recognizer.npz")
 # 28x28 frame, lines ~1.6 px wide, drawn at 10x and averaged down.
 SIZE, FIT, SCALE, LINE_WIDTH = 28, 26, 10, 16
 
-# Alternate readings: the top few guesses that are at least this likely.
+# Subjects to choose from: the top few guesses that are at least this likely.
 TOP_K = 5
 MIN_PROBABILITY = 0.02
 
@@ -103,12 +102,17 @@ def recognize(strokes: list[list[Point]]) -> list[tuple[str, float]]:
     return _default().predict(rasterize(strokes))
 
 
-def choose_alternates(guesses: list[tuple[str, float]], n: int, rng: random.Random) -> list[str]:
-    """Up to n other plausible readings of the drawing (not the top guess), picked at
-    random in proportion to probability. They finish part of the AI's ink (blend.py)."""
-    pool = [(s, p) for s, p in guesses[1:TOP_K] if p >= MIN_PROBABILITY] or guesses[1:2]
-    chosen: list[str] = []
-    while pool and len(chosen) < n:
-        i = rng.choices(range(len(pool)), weights=[p for _, p in pool])[0]
-        chosen.append(pool.pop(i)[0])
-    return chosen
+# Choosing a subject: probabilities are raised to 1 / FLATTEN, which narrows the gap
+# between likely and unlikely readings (2: a 4% guess is picked half as often as a
+# 16% one, rather than a quarter as often), so less obvious readings get a chance.
+FLATTEN = 2.0
+
+
+def choose_subject(guesses: list[tuple[str, float]], rng: random.Random) -> str:
+    """What to draw this turn: one of the top guesses that are at least MIN_PROBABILITY
+    likely (the top guess always qualifies), sampled with flattened probabilities. A
+    confident reading (cat 91%, pig 4%) is drawn about 5 turns in 6; an ambiguous one
+    shares the turns more evenly."""
+    pool = [guesses[0]] + [(s, p) for s, p in guesses[1:TOP_K] if p >= MIN_PROBABILITY]
+    return rng.choices([s for s, _ in pool], weights=[p ** (1 / FLATTEN) for _, p in pool])[0]
+

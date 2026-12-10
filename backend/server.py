@@ -88,7 +88,7 @@ def turn():
             report=report,
             recognize=payload.get("subjectSource", "recognize") != "random",
             objective="audra" if payload.get("greedyObjective") == "audra" else "novelty-value",
-            variation="handoff" if payload.get("variation") == "handoff" else "latent",
+            variation="latent" if payload.get("variation") == "latent" else "handoff",
         )
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 502

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AI_MODES } from '../config';
-import type { TurnReport } from '../types';
+import type { Reading, TurnReport } from '../types';
 
 export interface ConsoleEntry {
   report: TurnReport;
@@ -21,6 +21,8 @@ const modeLabel = (id: string) => AI_MODES.find((m) => m.id === id)?.label ?? id
 const subjectLabel = (s: string) => s.replace(/_/g, ' ');
 /** "a cat", "an owl". */
 const a = (s: string) => `${/^[aeiou]/i.test(s) ? 'an' : 'a'} ${subjectLabel(s)}`;
+const READING_LABEL: Record<Reading, string> = { obvious: 'obvious reading', reinterpretation: 'reinterpretation' };
+
 const NOT_ANALYZED: Record<string, string> = {
   off: 'not analyzed (Subjects: Random) · picking random subjects',
   blank: 'nothing to analyze yet (blank canvas) · picking random subjects',
@@ -61,22 +63,29 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
   const subjects = r.subjects ?? [];
   if (subjects.some(Boolean)) {
     const blind = isDuel && kept == null;
-    const detail = (s: string, i: number) => {
+    const reading = rec?.reading ? ` [${READING_LABEL[rec.reading]}]` : '';
+    /** Option i's numbers: how it reads as its subject, and its variation strength. */
+    const stats = (i: number) => {
       const v = rec?.variations?.[i];
-      return subjectLabel(s)
-        + (v?.strength != null ? ` (variation ${v.strength.toFixed(2)})` : '')
-        + (v?.alternate && v.fraction
-          ? `, with ${pct(v.fraction)} of the ink finished as ${a(v.alternate)}` : '');
+      const tw = r.toward?.[i];
+      return [
+        tw ? `reads as ${subjectLabel(tw.subject)} ${pct(tw.before)} → ${pct(tw.after)}` : '',
+        v?.strength != null ? `variation ${v.strength.toFixed(2)}` : '',
+      ].filter(Boolean).join(', ');
     };
+    const detail = (s: string, i: number) => subjectLabel(s) + (stats(i) ? ` (${stats(i)})` : '');
+    const option = (i: number) => `option ${i + 1}${i === kept ? ' (kept)' : ''}`;
     let text: string;
     if (!isDuel) {
-      text = detail(subjects[0], 0);
+      text = detail(subjects[0], 0) + reading;
+    } else if (new Set(subjects).size === 1) {
+      text = `${a(subjects[0])}${reading}, two variations`
+        + (blind ? ' · details shown after you choose'
+          : ': ' + subjects.map((_, i) => `${option(i)} ${stats(i) || '—'}`).join(' · '));
     } else if (blind) {
-      text = new Set(subjects).size === 1
-        ? `${a(subjects[0])}, two variations · details shown after you choose`
-        : 'two different subjects · shown after you choose';
+      text = 'two different subjects · shown after you choose';
     } else {
-      text = subjects.map((s, i) => `option ${i + 1}${i === kept ? ' (kept)' : ''}: ${detail(s, i)}`).join(' · ');
+      text = subjects.map((s, i) => `${option(i)}: ${detail(s, i)}`).join(' · ');
     }
     out.push({ key: 'drew', label: 'drawing', text });
   }
@@ -85,7 +94,10 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
     out.push({
       key: 'variety',
       label: 'variety',
-      text: `${r.variety.candidates} drawn · offered the 2 most different`
+      text: `${r.variety.candidates} drawn`
+        + (r.variety.eligible != null && r.variety.eligible < r.variety.candidates
+          ? ` · ${r.variety.eligible} build toward their subject` : '')
+        + ' · offered the 2 most different'
         + ` (HOG distance ${r.variety.distance.toFixed(2)} vs ${r.variety.averageDistance.toFixed(2)} average)`,
     });
   }
@@ -109,7 +121,6 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
         label: 'chosen',
         text: `#${(g.chosenIndex ?? 0) + 1}: ${chosen.strategy}, temp ${chosen.temperature.toFixed(2)}`
           + (chosen.strength ? `, variation ${chosen.strength.toFixed(2)}` : '')
-          + (chosen.blend ? `, ${Math.round(chosen.blend.fraction * 100)}% blended` : '')
           + ` · value ${chosen.value.toFixed(2)} · novelty ${chosen.novelty.toFixed(2)}`
           + (chosen.recognizability != null ? ` · reads as subject ${Math.round(chosen.recognizability * 100)}%` : ''),
       });

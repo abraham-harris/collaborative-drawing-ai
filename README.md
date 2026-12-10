@@ -97,8 +97,7 @@ take longer because it downloads and loads the checkpoint.
 |---|---|
 | Ink limit, canvas size, AI modes, default turns and Greedy candidates | `frontend/src/config.ts` |
 | Console under the canvas (per-turn report) | `frontend/src/components/TurnConsole.tsx` |
-| Drawing recognition and alternate readings | `backend/drawing_models/recognizer.py`; trained by `backend/training/train_recognizer.py` |
-| Blending a second reading into the AI's ink | `backend/drawing_models/blend.py` |
+| Drawing recognition and choosing the turn's subject | `backend/drawing_models/recognizer.py`; trained by `backend/training/train_recognizer.py` |
 | Drawing-aware (VAE) models and the variation dial | `backend/drawing_models/latent.py`, `backend/drawing_models/sketch_rnn.py` |
 | Tests (no network or checkpoint needed) | `backend/test_ai_model.py`, `backend/test_greedy.py`, `backend/test_recognizer.py`, `backend/test_latent.py`, `backend/test_score.py`, `frontend/tests/` |
 | AI entry point: picks subjects, limits and renders strokes | `backend/ai_model.py` → `generate_drawing()` |
@@ -123,7 +122,7 @@ take longer because it downloads and loads the checkpoint.
 ```
 `image` holds the whole canvas. `actions` lists the human's pen strokes this turn; `contextActions` includes accepted strokes from earlier rounds for model context.
 
-`mode` is `"complete"` (the default), `"continue"`, or `"greedy"`. `subjectSource` is `"recognize"` (the default) or `"random"`. `greedyObjective` is `"novelty-value"` (the default) or `"audra"`. `variation` is `"latent"` (drawing-aware VAE models, the default) or `"handoff"` (decoder-only models). For Complete and Continue the server returns the two most visually different of 10 options. `greedyIterations` (1–30, default 10) is how many candidates Greedy tries.
+`mode` is `"complete"` (the default), `"continue"`, or `"greedy"`. `subjectSource` is `"recognize"` (the default) or `"random"`. `greedyObjective` is `"novelty-value"` (the default) or `"audra"`. `variation` is `"handoff"` (the large decoder-only models, the default) or `"latent"` (the experimental drawing-aware VAE models). For Complete and Continue the server returns the two most visually different of 10 options. `greedyIterations` (1–30, default 10) is how many candidates Greedy tries.
 
 Response: `{ "candidates": [{ "image": "data:image/png;base64,...", "mode": "complete", "aiActions": [ ... ], "message": "..." }, { ... }], "report": { ... } }`. Greedy returns a single candidate, which the page keeps without asking.
 
@@ -141,10 +140,12 @@ The **AI partner** switch selects Complete or Continue for both AI choices, or G
 | Mode | File | What it does |
 |---|---|---|
 | **Complete** | `complete_model.py` | SketchRNN treats the human's strokes as the start of a subject and adds separate strokes. |
-| **Continue** | `continue_model.py` | SketchRNN extends the ends of the human's lines. |
+| **Continue** | `continue_model.py` | SketchRNN extends the ends of the human's most recent open lines (not closed shapes like a head outline), using at most 30% of the ink, then finishes the subject with the rest. |
+| **Greedy** | `greedy_model.py` (run by `ai_model._greedy`) | The AI may draw only as many px of line as the human drew this turn. It generates **Candidates** (default 10) alternatives in one batch: half add new strokes, half extend one of the human's strokes, at temperatures from cautious (0.2) to adventurous (0.9). With recognition they all draw the turn's subject (chosen as for the duel, below); with random subjects they're spread across 3. **Picks by** chooses the winner: *Novelty × value* (default, below) or *AuDrA only* (highest AuDrA score). |
 
-For Complete and Continue, the AI draws 10 options (`RAW_CANDIDATES` in `ai_model.py`) and offers the two that look most different: each option's rendered drawing is embedded with HOG features (as in `evaluation/variety_metric.py`), and the pair with the largest cosine distance is kept. With recognition, all 10 draw the recognized subject with different variations; with random subjects, each is a different subject (their models load in parallel). The console's `variety` line shows the kept pair's distance against the average pair. A warm turn takes about 2 s (Complete) to 4 s (Continue).
-| **Greedy** | `greedy_model.py` (run by `ai_model._greedy`) | The AI may draw only as many px of line as the human drew this turn. It generates **Candidates** (default 10) alternatives in one batch: half add new strokes, half extend one of the human's strokes, at temperatures from cautious (0.2) to adventurous (0.9). With recognition they all draw the recognized subject, most of them blended with another reading (below); with random subjects they're spread across 3. **Picks by** chooses the winner: *Novelty × value* (default, below) or *AuDrA only* (highest AuDrA score). |
+For Complete and Continue, the AI draws 10 options (`RAW_CANDIDATES` in `ai_model.py`) and offers the two that look most different: each option's rendered drawing is embedded with HOG features (as in `evaluation/variety_metric.py`), and the pair with the largest cosine distance is kept. With recognition, **one subject is chosen for the turn and all 10 options draw it**, so the two you choose between are two takes on the same thing. The subject is sampled from the top guesses that are at least 2% likely (`recognizer.choose_subject`), with probabilities flattened by a square root so less obvious readings get a chance: a confident reading (cat 91%, pig 4%) is drawn about 5 turns in 6, and the runner-up the rest of the time; an ambiguous drawing shares the turns more evenly. If the chosen subject can't draw, the other guesses are tried, then random ones.
+
+Before that pick, candidates must **build toward their subject**: the recognizer reads the drawing with each candidate's strokes, and only the half that reads most strongly as its subject, and at least 20% (`MIN_READS`), is eligible. Without this, "most different" tends to pick stray scribbles. The console says whether the turn's subject was the obvious reading or a reinterpretation, and shows each option's "reads as" before → after (e.g. "pig 4% → 76%"). With random subjects, each is a different subject (their models load in parallel). The console's `variety` line shows the kept pair's distance against the average pair. A warm turn takes about 2 s (Complete) to 4 s (Continue).
 
 Where the drawings come from:
 
@@ -158,13 +159,11 @@ To add a mode, write a `generate(ctx) -> (strokes, message)` function and regist
 
 ### Recognizing the drawing
 
-With **Subjects: Recognize drawing**, the AI first guesses what's on the canvas, draws that, and varies it by blending in another plausible reading.
+With **Subjects: Recognize drawing**, the AI first guesses what's on the canvas, then draws that, or sometimes a less obvious reading of it (the duel, above).
 
 - **Recognizer** (`drawing_models/recognizer.py`): a small CNN that scores the drawing against the 95 subjects the AI can draw. It was trained on 28×28 [Quick, Draw!](https://quickdraw.withgoogle.com/data/) bitmaps (4,000 per subject) by `training/train_recognizer.py`; the weights are `drawing_models/recognizer.npz` (1.5 MB). It runs in numpy, so it needs no PyTorch and takes a few milliseconds. The canvas's strokes (human and AI) are drawn at 28×28 the way Quick Draw's bitmaps were, then classified. Accuracy on drawings it wasn't trained on: 75% top-1 / 92% top-5 on Quick Draw bitmaps, and 79% / 95% on Quick Draw vector drawings sent through the app's own rasterizer (3,800 drawings), which is how it sees the canvas. SketchRNN itself can't recognize drawings: its models only generate.
-- **Draw what it sees, with variations:** every drawing starts from the top guess's model, varied two ways:
-  - *Variation dial* (with **Models: Drawing-aware**, below): the model is guided by your drawing's encoding mixed toward a random one. Duel options use 0.1–0.35; Greedy spreads its candidates from 0 to 0.4.
-  - *Another reading* (`blend.py`): mid-stroke, it hands part of its ink to the model for another plausible reading (`recognizer.choose_alternates`: sampled by probability from the next guesses that are at least 2% likely), which keeps the same line going: "mostly a cat, finished as a tiger". Each duel option gets a different alternate and hands over 15–40% of its ink; Greedy's candidates hand over 0–40%. If the top guess fails to draw, the next guesses are tried, then random ones.
-- **Console:** the `analyzed` line shows what the recognizer thinks the drawing is ("looks most like a cat (31%) · also tiger 12%, …"), or why it didn't analyze it (Random subjects, blank canvas). The `drawing` line shows what the AI is attempting to draw and how it varied it (e.g. "cat (variation 0.22), with 30% of the ink finished as a tiger"). In a duel, anything that differs between the two options (their variations, or their subjects when they're random) is revealed only after the player chooses, like the scores.
+- **One subject per turn:** once the subject is chosen (usually the top guess, sometimes a less obvious one, in every mode), that subject's model draws everything. If it fails to draw, the next guesses are tried, then random ones. With **Models: Drawing-aware VAE** (below), a *variation dial* also guides the model by your drawing's encoding mixed toward a random one (duel options 0.1–0.35; Greedy spreads its candidates from 0 to 0.4).
+- **Console:** the `analyzed` line shows what the recognizer thinks the drawing is ("looks most like a cat (31%) · also tiger 12%, …"), or why it didn't analyze it (Random subjects, blank canvas). The `drawing` line shows what the AI is attempting to draw and how it varied it (e.g. "a pig [reinterpretation], two variations: option 1 reads as pig 4% → 76% · …"). In a duel, anything that differs between the two options (their variations, or their subjects when they're random) is revealed only after the player chooses, like the scores.
 - On a blank canvas, or with **Random**, subjects are random.
 
 To retrain (from `backend/`, with torch installed): `python training/train_recognizer.py`. It downloads slices of the Quick Draw bitmaps (~330 MB, cached in the temp directory) and prints validation and end-to-end accuracy.
@@ -173,19 +172,21 @@ To retrain (from `backend/`, with torch installed): `python training/train_recog
 
 Google hosts two kinds of SketchRNN model per subject. `.gen.json` is a decoder only: it reads the strokes on the canvas and keeps drawing. `.vae.json` (about 6 MB) also has an **encoder** that summarizes a whole drawing as a 128-number latent vector, and a decoder **guided** by that vector (it sets the decoder's starting memory and is fed in with every pen move). `sketch_rnn.py` supports both; the VAE path follows Google's `sketch-rnn-js` (`tensorflow/magenta-demos`).
 
-With **Models: Drawing-aware (VAE)** (the default; `drawing_models/latent.py`), every mode draws with the subject's VAE, guided by an encoding of the drawing on the canvas, so it continues *this* drawing rather than a generic one. Two ideas come from Google's demos:
+With **Models: Drawing-aware VAE (experimental)** (`drawing_models/latent.py`), every mode draws with the subject's VAE, guided by an encoding of the drawing on the canvas, so it continues *this* drawing rather than a generic one. Two ideas come from Google's demos:
 
 - **Variation dial** ([interpolation demo](https://magenta.tensorflow.org/sketch-rnn-demo)): the latent vector is mixed from the drawing's own encoding toward a random one (spherical interpolation, `slerp`). 0 is faithful to the drawing; 0.3 is a noticeably different take on it.
-- **"Cat-like crabs"** (from the same page: "draw a cat, and have a model trained to draw crabs generate cat-like crabs"): when part of the ink goes to another reading, that model encodes the same drawing with *its own* encoder, so it finishes the line as a tiger shaped like your drawing.
+- **"Cat-like crabs"** (from the same page: "draw a cat, and have a model trained to draw crabs generate cat-like crabs"): a reinterpretation's model encodes the same drawing with *its own* encoder, so it draws, say, a pig shaped like your drawing.
 
-Each subject's VAE has its own latent space, so latent vectors can't be compared across subjects; recognition still comes from the recognizer. **Models: Drawing-only** switches every mode back to the decoder-only models for comparison.
+Each subject's VAE has its own latent space, so latent vectors can't be compared across subjects; recognition still comes from the recognizer. **Models: Standard** (the default) uses the large decoder-only models.
+
+In practice the VAE models build on a drawing less well: the encoding summarizes the *whole* drawing ("a cat head with ears"), so the decoder tends to redraw parts that are already there (extra ears, loops) instead of adding the missing ones, and the variation dial pushes it further off. The larger decoder-only models read your strokes and keep building the subject (whiskers, a face, a tail), which is why they're the default.
 
 ### Greedy: novelty × value
 
 Computational creativity often treats a creative artifact as both *novel* and *valuable*, two goals that pull against each other. With **Picks by: Novelty × value**, Greedy scores every candidate on both:
 
 - **Value:** AuDrA's rating of the whole drawing with the candidate, averaged with how clearly that drawing still reads as the subject (the recognizer's probability).
-- **Novelty:** how surprising the candidate's strokes are to the subject's own SketchRNN, after it has read the drawing (`SketchRNN.surprise_batch`: mean negative log-likelihood per pen move; random scribbles score far higher than the model's own typical strokes). With drawing-aware models, that's the VAE guided by the drawing's own encoding. Blending, the variation dial, and high temperatures all raise it.
+- **Novelty:** how surprising the candidate's strokes are to the subject's own SketchRNN, after it has read the drawing (`SketchRNN.surprise_batch`: mean negative log-likelihood per pen move; random scribbles score far higher than the model's own typical strokes). With drawing-aware models, that's the VAE guided by the drawing's own encoding. The variation dial and high temperatures raise it.
 
 Each is scaled 0–1 across the turn's candidates and combined as `value^(1-w) × novelty^w` (`NOVELTY_WEIGHT` w = 0.5; `FLOOR` keeps a 0 on one term from zeroing the product). A candidate that's good at both beats one that's only safe or only strange. The console's `chosen` line shows the winner's value, novelty, and recognizability, and the `creativity` line lists every candidate's combined score. Choose *AuDrA only* to compare against the original Greedy.
 

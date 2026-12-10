@@ -9,8 +9,8 @@ rather than a generic one. Two ideas from Google's sketch-rnn demos:
   the drawing's own encoding toward a random one by `strength`: 0 = faithful to
   the drawing, 0.3 = a noticeably different take on it.
 - Reinterpretation ("draw a cat, have a crab model generate cat-like crabs"):
-  an alternate reading's model encodes the same drawing with its own encoder,
-  so it finishes the AI's line as, say, a tiger shaped like the drawing.
+  a reinterpretation's model encodes the same drawing with its own encoder,
+  so it draws, say, a pig shaped like the drawing.
 
 With ctx.variation == "handoff", the decoder-only models are used as before.
 """
@@ -79,13 +79,3 @@ def drawing_model(ctx: "DrawingContext", nrng: np.random.Generator, subject: str
     z = latent_vector(ctx, subject, k, ctx.strength if strength is None else strength, nrng)
     return sketch_rnn.Guided(sketch_rnn.load(subject, "vae"), z), k
 
-
-def reader(ctx: "DrawingContext", k: float, nrng: np.random.Generator):
-    """Model factory for blend.handoff's alternate readings at scale k: in latent mode,
-    each alternate's VAE reads the drawing with its own encoder ("cat-like crabs")."""
-    if ctx.variation != "latent":
-        return sketch_rnn.load
-
-    def load(subject: str):
-        return sketch_rnn.Guided(sketch_rnn.load(subject, "vae"), latent_vector(ctx, subject, k, 0.0, nrng))
-    return load

@@ -5,10 +5,11 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
+import ai_model
 from ai_model import INK_LIMIT, RAW_CANDIDATES, generate_drawing, trim_strokes
-from drawing_models import MODELS
+from drawing_models import MODELS, recognizer
 from drawing_models.strokes import Stroke
 
 
@@ -93,12 +94,86 @@ class AITurnTests(unittest.TestCase):
 
         report = {}
         image = Image.new("RGB", (800, 600), "white")
-        with patch.dict(MODELS, {"complete": draw}):
+        with (patch.dict(MODELS, {"complete": draw}),
+              patch.object(recognizer, "available", lambda: False)):  # no builds-toward filter
             candidates = generate_drawing(image, [], rng=random.Random(5), report=report)
         xs = [{p["x"] for p in c[2][0]["points"]} for c in candidates]
         self.assertIn({400}, xs)  # the odd one out is always one of the two
         self.assertEqual(report["variety"]["candidates"], RAW_CANDIDATES)
         self.assertGreaterEqual(report["variety"]["distance"], report["variety"]["averageDistance"])
+
+    def test_recognized_duel_draws_one_chosen_subject_in_every_candidate(self):
+        guesses = [("cat", 0.6), ("tiger", 0.3), ("owl", 0.1)]
+
+        def draw(ctx):
+            with lock:
+                drawn.append(ctx.subject)
+            y = {"cat": 100, "tiger": 300, "owl": 500}[ctx.subject] + 10 * len(drawn)
+            return [Stroke(points=[(100, y), (400, y)])], "generated"
+
+        lock = threading.Lock()
+        readings = set()
+
+        image = Image.new("RGB", (800, 600), "white")
+        stroke = {"tool": "brush", "points": [{"x": 300, "y": 300}, {"x": 400, "y": 320}]}
+        for seed in range(12):
+            report = {"timings": {}}
+            drawn = []
+            with (patch.dict(MODELS, {"complete": draw}),
+                  patch.object(recognizer, "available", lambda: True),
+                  # The human's drawing alone reads as `guesses`; with AI strokes, as every
+                  # subject strongly (so all candidates build toward their subject).
+                  patch.object(recognizer, "recognize",
+                               lambda strokes: guesses if len(strokes) == 1 else [(s, 0.5) for s, _ in guesses]),
+                  patch.object(ai_model, "_preload", lambda *a: None)):
+                candidates = generate_drawing(image, [stroke], rng=random.Random(seed), report=report,
+                                              scorer=None, variation="handoff")
+            self.assertEqual(len(set(drawn)), 1)  # all candidates draw the turn's subject
+            self.assertEqual({c[3] for c in candidates}, set(drawn))
+            reading = report["recognition"]["reading"]
+            self.assertEqual(reading == "obvious", drawn[0] == "cat")
+            readings.add(reading)
+        self.assertEqual(readings, {"obvious", "reinterpretation"})  # both happen across turns
+
+    def test_greedy_also_sometimes_draws_a_less_obvious_reading(self):
+        guesses = [("cat", 0.6), ("tiger", 0.3), ("owl", 0.1)]
+        seen = set()
+
+        def greedy(ctx):
+            ctx.report["chosenSubject"] = ctx.subject
+            return [Stroke(points=[(100, 100), (200, 100)])], "drew"
+
+        image = Image.new("RGB", (800, 600), "white")
+        stroke = {"tool": "brush", "points": [{"x": 300, "y": 300}, {"x": 400, "y": 320}]}
+        for seed in range(12):
+            report = {"timings": {}}
+            with (patch.dict(MODELS, {"greedy": greedy}),
+                  patch.object(recognizer, "available", lambda: True),
+                  patch.object(recognizer, "recognize", lambda strokes: guesses)):
+                [result] = generate_drawing(image, [stroke], mode="greedy", rng=random.Random(seed),
+                                            report=report, scorer=None)
+            reading = report["recognition"]["reading"]
+            self.assertEqual(reading == "obvious", result[3] == "cat")
+            seen.add(reading)
+        self.assertEqual(seen, {"obvious", "reinterpretation"})
+
+    def test_builds_toward_keeps_the_better_half_that_reads_as_its_subject(self):
+        self.assertEqual(ai_model._builds_toward([0.1, 0.9, 0.5, 0.3]), [False, True, True, False])
+        self.assertEqual(ai_model._builds_toward([0.9, 0.1, 0.5]), [True, False, True])  # half of 3 rounds up
+        # Too few read as their subject: still offer the two that read best.
+        self.assertEqual(ai_model._builds_toward([0.9, 0.15, 0.04, 0.01]), [True, True, False, False])
+
+    def test_variety_pick_only_pairs_candidates_that_build_toward_their_subject(self):
+        # 0 and 1 are the most different pair, but 1 doesn't build toward its subject.
+        images = [Image.new("RGB", (64, 64), "white") for _ in range(3)]
+        draw = [ImageDraw.Draw(im) for im in images]
+        draw[0].line([(0, 32), (64, 32)], fill="black", width=3)
+        draw[1].line([(32, 0), (32, 64)], fill="black", width=3)
+        draw[2].line([(0, 30), (64, 34)], fill="black", width=3)
+        (i, j), _, _ = ai_model._most_different_pair(images)
+        self.assertEqual({i, j}, {0, 1})
+        (i, j), _, _ = ai_model._most_different_pair(images, allowed=[True, False, True])
+        self.assertEqual({i, j}, {0, 2})
 
     def test_failed_subjects_are_not_exposed_in_error(self):
         image = Image.new("RGB", (800, 600), "white")

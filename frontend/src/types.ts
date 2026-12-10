@@ -58,6 +58,9 @@ export interface SubmitPayload {
 
 export type SubjectSource = 'recognize' | 'random';
 
+/** What a turn draws: the recognizer's top guess, or a less obvious guess. */
+export type Reading = 'obvious' | 'reinterpretation';
+
 /** How Greedy picks among its candidates. */
 export type GreedyObjective = 'novelty-value' | 'audra';
 
@@ -96,8 +99,6 @@ export interface GreedyCandidate {
   value: number;
   novelty: number;
   creativity: number;
-  /** Part of the ink handed to another reading of the drawing (alternate hidden with random subjects). */
-  blend: { alternate: string | null; fraction: number } | null;
   /** Drawing-aware models: how far this candidate's latent vector was mixed away from the drawing's (0–1). */
   strength: number;
 }
@@ -117,7 +118,10 @@ export interface TurnReport {
   scoringError?: string;
   /** Complete / Continue: how many options were drawn, and the HOG embedding distance of the
    *  two kept (the most different pair) versus the average pair. */
-  variety?: { candidates: number; distance: number; averageDistance: number };
+  variety?: { candidates: number; eligible?: number; distance: number; averageDistance: number };
+  /** Per returned option: how strongly the recognizer reads the drawing as the option's
+   *  subject before and with its strokes (does it build toward its subject?). */
+  toward?: { subject: string; before: number; after: number }[];
   /** How subjects were picked: recognized from the drawing, or random (recognition off,
    *  blank canvas, or recognizer unavailable). */
   subjectsFrom?: 'recognized' | 'off' | 'blank' | 'unavailable';
@@ -126,9 +130,11 @@ export interface TurnReport {
   /** What the recognizer thinks the drawing is (only when subjects come from recognition). */
   recognition?: {
     guesses: { subject: string; probability: number }[];
-    /** For each option: the other reading that finished part of it, and (drawing-aware
-     *  models) how far its latent vector was mixed away from the drawing's own (0–1). */
-    variations?: ({ alternate?: string; fraction?: number; strength?: number } | null)[];
+    /** Duel: whether this turn's subject is the top guess ('obvious') or a less obvious one. */
+    reading?: Reading;
+    /** For each option (drawing-aware models only): how far its latent vector was mixed
+     *  away from the drawing's own (0–1). */
+    variations?: ({ strength?: number } | null)[];
   };
   greedy?: {
     iterations: number;
@@ -140,7 +146,7 @@ export interface TurnReport {
     chosenScore?: number | null;
     scoringError?: string;
   };
-  timings: Partial<Record<'total' | 'recognize' | 'model' | 'generate' | 'blend' | 'novelty' | 'renderCandidates' | 'scoreCandidates' | 'render' | 'scoreDrawing', number>>;
+  timings: Partial<Record<'total' | 'recognize' | 'model' | 'generate' | 'novelty' | 'renderCandidates' | 'scoreCandidates' | 'render' | 'scoreDrawing', number>>;
 }
 
 export type Phase = 'human' | 'ai' | 'choose' | 'done';

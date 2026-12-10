@@ -10,27 +10,19 @@ import ai_model
 from drawing_models import recognizer, strokes_from_actions
 from drawing_models.subjects import SUBJECTS
 
-GUESSES = [("cat", 0.6), ("tiger", 0.2), ("lion", 0.1), ("dog", 0.05), ("owl", 0.03), ("bee", 0.01)]
 
+class RecognizerTests(unittest.TestCase):
+    def test_subject_is_a_plausible_guess_with_flattened_odds(self):
+        guesses = [("cat", 0.64), ("owl", 0.16), ("bee", 0.001)]
+        rng = random.Random(0)
+        counts = Counter(recognizer.choose_subject(guesses, rng) for _ in range(4000))
+        self.assertEqual(set(counts), {"cat", "owl"})  # bee is below MIN_PROBABILITY
+        # Plain probability would pick owl 20% of the time; flattened, sqrt(.16)/(sqrt(.64)+sqrt(.16)) = 1/3.
+        self.assertAlmostEqual(counts["owl"] / 4000, 1 / 3, delta=0.03)
+        # Only the top guess is plausible: always draw it.
+        self.assertEqual({recognizer.choose_subject([("flower", 0.99), ("bee", 0.001)], rng) for _ in range(50)},
+                         {"flower"})
 
-class ChooseAlternatesTests(unittest.TestCase):
-    def test_alternates_are_other_plausible_readings(self):
-        picked = recognizer.choose_alternates(GUESSES, 3, random.Random(0))
-        self.assertEqual(len(set(picked)), 3)
-        self.assertNotIn("cat", picked)  # the top guess is the main subject, not an alternate
-        self.assertTrue(set(picked) <= {"tiger", "lion", "dog", "owl"})  # "bee" is under 2%
-
-    def test_likelier_readings_are_picked_more_often(self):
-        firsts = Counter(recognizer.choose_alternates(GUESSES, 1, random.Random(i))[0] for i in range(4000))
-        self.assertGreater(firsts["tiger"], firsts["lion"])
-        self.assertGreater(firsts["lion"], firsts["dog"])
-
-    def test_confident_recognition_still_gets_one_alternate(self):
-        confident = [("cat", 0.97), ("dog", 0.01), ("owl", 0.01)]
-        self.assertEqual(recognizer.choose_alternates(confident, 3, random.Random(0)), ["dog"])
-
-
-class RasterizeTests(unittest.TestCase):
     def test_drawing_is_centered_and_fits_like_quick_draw(self):
         image = recognizer.rasterize([[(100, 100), (500, 100)], [(100, 300), (500, 300)]])
         self.assertEqual(image.shape, (28, 28))
@@ -51,21 +43,20 @@ class PlanSubjectsTests(unittest.TestCase):
 
     def test_top_guess_first_then_other_guesses_then_random(self):
         report = {"timings": {}}
-        order, alternates, recognized = ai_model.plan_subjects(self.strokes, 7, random.Random(0), True, report)
+        order, recognized = ai_model.plan_subjects(self.strokes, 7, random.Random(0), True, report)
         guesses = [g["subject"] for g in report["recognition"]["guesses"]]
         self.assertTrue(recognized)
         self.assertEqual(order[:len(guesses)], guesses)
         self.assertEqual(len(set(order)), 7)
-        self.assertTrue(alternates and set(alternates) <= set(guesses[1:]))
         self.assertIn("recognize", report["timings"])
 
     def test_random_when_recognition_is_off_or_canvas_blank(self):
         for strokes, recognize in ((self.strokes, False), ([], True)):
             report = {"timings": {}}
-            order, alternates, recognized = ai_model.plan_subjects(strokes, 3, random.Random(0), recognize, report)
+            order, recognized = ai_model.plan_subjects(strokes, 3, random.Random(0), recognize, report)
             self.assertEqual(len(order), 3)
             self.assertTrue(set(order) <= set(SUBJECTS))
-            self.assertEqual((alternates, recognized), ([], False))
+            self.assertFalse(recognized)
             self.assertNotIn("recognition", report)
 
 

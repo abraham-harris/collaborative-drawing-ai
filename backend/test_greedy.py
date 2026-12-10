@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 import ai_model
-from drawing_models import MODELS, DrawingContext, blend, greedy_model, strokes_from_actions
+from drawing_models import MODELS, DrawingContext, greedy_model, strokes_from_actions
 from drawing_models.sketch_rnn import SketchRNN
 from drawing_models.strokes import Stroke, ink_length, path_length, trim_to_length
 
@@ -96,8 +96,7 @@ class GreedySelectionTests(unittest.TestCase):
 
     def fake_candidates(self, subject, n, temps, ctx, human, budget, nrng, strengths=None):
         return [{"subject": subject, "strategy": "complete", "extends": None, "temperature": t,
-                 "lines": [[(100, 100 + 50 * i), (300, 100 + 50 * i)]], "ink": 200.0, "k": 0.3,
-                 "alternate": None, "fraction": 0.0}
+                 "lines": [[(100, 100 + 50 * i), (300, 100 + 50 * i)]], "ink": 200.0, "k": 0.3}
                 for i, t in enumerate(temps)]
 
     def run_greedy(self, ctx, surprise=(1.0, 1.0, 1.0, 1.0), recog=(None,) * 4):
@@ -144,27 +143,6 @@ class GreedySelectionTests(unittest.TestCase):
         ctx = self.make_ctx(None, objective="novelty-value")
         self.run_greedy(ctx, surprise=(0.0, 3.0, 2.0, 1.0), recog=(0.2, 0.1, 0.9, 0.3))
         self.assertEqual(ctx.report["greedy"]["chosenIndex"], 2)
-
-
-class BlendTests(unittest.TestCase):
-    def test_handoff_keeps_most_of_the_first_reading_and_stays_in_budget(self):
-        model = tiny_sketch_rnn(3)
-        rows = [[[(100.0, 300.0), (400.0, 300.0)]], [[(100.0, 350.0), (400.0, 350.0)]]]
-        with patch.object(blend.sketch_rnn, "load", lambda name: model):
-            out = blend.handoff(rows, [[(50.0, 50.0), (60.0, 60.0)]], ["tiger", None], [0.4, 0.4],
-                                budget=200, k=0.5, temperatures=[0.5, 0.5], width=800, height=600,
-                                nrng=np.random.default_rng(0))
-        blended, plain = out
-        # The first reading keeps 60% of the ink; the alternate continues the same stroke from there.
-        self.assertEqual(blended[0][:2], [(100.0, 300.0), (220.0, 300.0)])
-        self.assertLessEqual(sum(path_length(s) for s in blended), 200 + 1e-6)
-        # No alternate: just trimmed to the budget.
-        self.assertEqual(plain, [[(100.0, 350.0), (300.0, 350.0)]])
-
-    def test_no_alternates_means_no_change_beyond_trimming(self):
-        rows = [[[(0.0, 0.0), (50.0, 0.0)]]]
-        out = blend.handoff(rows, [], [None], [0.0], 500, 1.0, [0.5], 800, 600, np.random.default_rng(0))
-        self.assertEqual(out, rows)
 
 
 class TurnReportTests(unittest.TestCase):

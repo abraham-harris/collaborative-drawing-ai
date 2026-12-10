@@ -17,13 +17,18 @@ export const DEFAULT_SUBJECT_SOURCE: SubjectSource = 'recognize';
 /** Which SketchRNN models draw (editable on the page). */
 export const VARIATIONS: { id: Variation; label: string; description: string }[] = [
   {
-    id: 'latent',
-    label: 'Drawing-aware (VAE)',
-    description: "SketchRNN's VAE encodes your drawing and is guided by that encoding; variations mix it toward a random one",
+    id: 'handoff',
+    label: 'Standard',
+    description: 'Large decoder-only SketchRNN models: they read your strokes and keep building the subject',
   },
-  { id: 'handoff', label: 'Drawing-only', description: 'Decoder-only SketchRNN models, which just read your strokes' },
+  {
+    id: 'latent',
+    label: 'Drawing-aware VAE (experimental)',
+    description: "SketchRNN's VAE encodes your drawing and is guided by that encoding. Tends to redraw parts "
+      + 'that are already there (extra ears) rather than build on them',
+  },
 ];
-export const DEFAULT_VARIATION: Variation = 'latent';
+export const DEFAULT_VARIATION: Variation = 'handoff';
 
 /** How Greedy picks its candidate (editable on the page). */
 export const GREEDY_OBJECTIVES: { id: GreedyObjective; label: string; description: string }[] = [

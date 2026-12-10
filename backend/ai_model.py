@@ -1,9 +1,9 @@
 """Generate the AI's turn from the canvas.
 
 Subjects come from recognizing the drawing (drawing_models/recognizer.py): the
-AI draws what the drawing most looks like, and varies it by handing part of its
-ink to the model for another plausible reading (drawing_models/blend.py). On a
-blank canvas, or with recognition off, subjects are random and not blended.
+AI draws what the drawing most looks like, or a less obvious reading of it. Once a
+candidate's subject is chosen, that subject's model draws the whole candidate. On
+a blank canvas, or with recognition off, subjects are random.
 
 - Complete / Continue (the dueling_artists design): the AI draws RAW_CANDIDATES
   limited-ink alternatives and offers the two that look most different (HOG
@@ -17,6 +17,7 @@ blank canvas, or with recognition off, subjects are random and not blended.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import random
 import time
@@ -32,9 +33,9 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from drawing_models import (DEFAULT_MODE, MODELS, SUBJECTS, DrawingContext, Stroke, recognizer,
                             render, stroke_to_action, strokes_from_actions)
-from drawing_models import blend, latent, sketch_rnn
+from drawing_models import latent, sketch_rnn
 from drawing_models.canvas import Scorer
-from drawing_models.strokes import dist, ink_length, simplify
+from drawing_models.strokes import dist, ink_length
 
 log = logging.getLogger(__name__)
 
@@ -45,13 +46,16 @@ INK_LIMIT = 300.0
 RAW_CANDIDATES = 10
 MAX_SUBJECT_ATTEMPTS = 15
 EMBED_SIZE = (256, 256)
+# Only this share of candidates (the ones that most make the drawing read as their
+# subject) is eligible for the variety pick.
+KEEP_TOWARD = 0.5
+# ...and only if, with it, the recognizer reads the drawing as its subject at least this much.
+MIN_READS = 0.2
 # Models loaded (downloaded the first time) in parallel before a duel turn's candidates are drawn.
 PARALLEL_LOADS = 8
 # Greedy: how many candidates it tries, and how many random subjects it spreads them across.
 DEFAULT_ITERATIONS = 10
 GREEDY_SUBJECTS = 3
-# Alternate readings of the drawing available for blending (recognition only).
-ALTERNATES = 3
 MIN_INK = 3.0  # px; below this the human effectively drew nothing
 # The models re-read the drawing every turn; keep only the most recent strokes so
 # long sessions (rounds are unlimited) stay fast.
@@ -94,16 +98,22 @@ def _embed(image: Image.Image) -> np.ndarray:
                cells_per_block=(2, 2), feature_vector=True)
 
 
-def _most_different_pair(images: list[Image.Image]) -> tuple[tuple[int, int], float, float]:
+def _most_different_pair(images: list[Image.Image], allowed: list[bool] | None = None
+                         ) -> tuple[tuple[int, int], float, float]:
     """((i, j), distance, average distance): the two images whose HOG embeddings are
-    furthest apart (cosine distance), and the average over all pairs for comparison."""
+    furthest apart (cosine distance), and the average over all pairs for comparison.
+    With `allowed`, only allowed images are paired (if at least two are)."""
     embeddings = np.stack([_embed(image) for image in images])
     dist_matrix = 1.0 - cosine_similarity(embeddings)
     n = len(images)
+    if allowed is not None and sum(allowed) < 2:
+        allowed = None
     best_pair = (0, 1)
     best_distance = -1.0
     for i in range(n):
         for j in range(i + 1, n):
+            if allowed is not None and not (allowed[i] and allowed[j]):
+                continue
             if dist_matrix[i, j] > best_distance:
                 best_distance = dist_matrix[i, j]
                 best_pair = (i, j)
@@ -117,6 +127,20 @@ def _pick_most_different(candidates, keep=2):
     (i, j), _, _ = _most_different_pair([c[0] for c in candidates])
     return [candidates[i], candidates[j]]
 
+def _builds_toward(scores: list[float]) -> list[bool]:
+    """Which candidates are eligible for the variety pick: the half whose drawing the
+    recognizer reads most strongly as their own subject, and only if it reads as that
+    subject at least MIN_READS. This keeps the "most different" pick from choosing
+    scribbles that don't build anything. At least two are always eligible."""
+    order = sorted(range(len(scores)), key=lambda i: -scores[i])
+    keep = [False] * len(scores)
+    for i in order[:max(1, math.ceil(len(scores) * KEEP_TOWARD))]:
+        keep[i] = scores[i] >= MIN_READS
+    if sum(keep) < 2:  # still offer a pair: the two that read best as their subjects
+        keep = [i in order[:2] for i in range(len(scores))]
+    return keep
+
+
 def _audra_scorer() -> Scorer | None:
     """AuDrA's batch scorer, or None if it's turned off (AUDRA_SCORE_TURNS=0) or not installed."""
     if os.environ.get("AUDRA_SCORE_TURNS", "1") == "0":
@@ -129,27 +153,35 @@ def _audra_scorer() -> Scorer | None:
 
 
 def plan_subjects(strokes: list[Stroke], n: int, rng: random.Random, recognize: bool,
-                  report: dict[str, Any]) -> tuple[list[str], list[str], bool]:
-    """(subjects to try in order, alternate readings for blending, recognized?).
+                  report: dict[str, Any]) -> tuple[list[str], bool]:
+    """(subjects to try in order, recognized?).
 
-    Recognition: the top guess first, then the other guesses, then random ones;
-    alternates are other plausible readings (recognizer.choose_alternates).
-    Otherwise: n distinct random subjects and no alternates."""
+    Recognition: the top guess first, then the other guesses, then random ones.
+    Otherwise: n distinct random subjects."""
     # Why subjects were picked the way they were, for the console.
     report["subjectsFrom"] = ("recognized" if recognize and strokes and recognizer.available()
                                else "off" if not recognize else "blank" if not strokes else "unavailable")
     if report["subjectsFrom"] == "recognized":
         t = time.perf_counter()
         guesses = recognizer.recognize([s.points for s in strokes])
-        alternates = recognizer.choose_alternates(guesses, ALTERNATES, rng)
         report["recognition"] = {
             "guesses": [{"subject": s, "probability": p} for s, p in guesses[:recognizer.TOP_K]],
         }
         report["timings"]["recognize"] = time.perf_counter() - t
         order = [s for s, _ in guesses[:recognizer.TOP_K]]
         order += rng.sample([s for s in SUBJECTS if s not in order], max(0, n - len(order)))
-        return order[:max(n, 1)], alternates, True
-    return rng.sample(SUBJECTS, n), [], False
+        return order[:max(n, 1)], True
+    return rng.sample(SUBJECTS, n), False
+
+
+def choose_turn_subject(order: list[str], report: dict[str, Any], rng: random.Random) -> list[str]:
+    """Pick the turn's subject from the recognizer's guesses (recognizer.choose_subject:
+    usually the top guess, sometimes a less obvious one) and put it first in `order`;
+    the other subjects stay as fallbacks. Records the reading for the console."""
+    guesses = [(g["subject"], g["probability"]) for g in report["recognition"]["guesses"]]
+    chosen = recognizer.choose_subject(guesses, rng)
+    report["recognition"]["reading"] = "obvious" if chosen == order[0] else "reinterpretation"
+    return [chosen] + [s for s in order if s != chosen]
 
 
 def _preload(subjects: list[str], variation: str) -> None:
@@ -167,18 +199,6 @@ def _preload(subjects: list[str], variation: str) -> None:
             list(pool.map(load, subjects))
 
 
-def _blend_option(ctx: DrawingContext, ai_strokes: list[Stroke], alternate: str, fraction: float,
-                  rng: random.Random) -> list[Stroke]:
-    """Hand `fraction` of a duel option's ink to the `alternate` reading's model."""
-    nrng = np.random.default_rng(rng.getrandbits(63))
-    k = latent.scale(ctx, ctx.subject, nrng)
-    human = [simplify(s.points, 1.5) for s in ctx.strokes]
-    [lines] = blend.handoff([[s.points for s in ai_strokes]], human, [alternate], [fraction], INK_LIMIT, k,
-                            [ctx.temperature], ctx.width, ctx.height, nrng, load=latent.reader(ctx, k, nrng))
-    style = ai_strokes[0]
-    return [Stroke(points=p, color=style.color, size=style.size, opacity=style.opacity) for p in lines]
-
-
 def generate_drawing(
     image: Image.Image,
     actions: list[dict[str, Any]],
@@ -191,15 +211,16 @@ def generate_drawing(
     report: dict[str, Any] | None = None,
     recognize: bool = True,
     objective: str = "novelty-value",
-    variation: str = "latent",
+    variation: str = "handoff",
 ) -> list[tuple[Image.Image, str, list[dict[str, Any]], str]]:
     """Return two candidates in the chosen mode: the two most visually different of
     RAW_CANDIDATES tries (HOG embedding distance).
 
     Greedy returns a single candidate instead (see `_greedy`). `iterations` and
     `scorer` only affect Greedy; `objective` ("novelty-value" or "audra") is how Greedy
-    picks. With `recognize`, every try draws what the drawing most looks like, varied
-    and finished by alternate readings; otherwise each try is a different random subject. Pass a
+    picks. With `recognize`, one subject is chosen for the turn (choose_turn_subject:
+    usually the top guess, sometimes a less obvious one) and every try draws it; the
+    player gets the most different pair (Greedy: the most creative try). Otherwise each try is a different random subject. Pass a
     `report` dict to collect ink, recognition, and timings. `variation` "latent" draws with
     SketchRNN's VAE guided by the drawing (drawing_models/latent.py); "handoff" uses the
     decoder-only models.
@@ -213,9 +234,10 @@ def generate_drawing(
     strokes = strokes_from_actions(context_actions if context_actions is not None else actions)
     strokes = strokes[-MAX_CONTEXT_STROKES:]
     if mode == "greedy":
-        order, alternates, recognized = plan_subjects(strokes, GREEDY_SUBJECTS, rng, recognize, report)
-        return _greedy(image, strokes, order, alternates, recognized, rng, iterations, scorer, report, objective,
-                       variation)
+        order, recognized = plan_subjects(strokes, GREEDY_SUBJECTS, rng, recognize, report)
+        if recognized:
+            order = choose_turn_subject(order, report, rng)
+        return _greedy(image, strokes, order, recognized, rng, iterations, scorer, report, objective, variation)
 
     report["inkBudget"] = INK_LIMIT
     start = time.perf_counter()
@@ -223,45 +245,38 @@ def generate_drawing(
     changes = []  # each candidate's variation, for the console
     errors = []
     failed = set()
-    order, alternates, recognized = plan_subjects(strokes, min(MAX_SUBJECT_ATTEMPTS, len(SUBJECTS)), rng,
-                                                  recognize, report)
+    order, recognized = plan_subjects(strokes, min(MAX_SUBJECT_ATTEMPTS, len(SUBJECTS)), rng, recognize, report)
     if recognized:
-        # Every candidate draws the top guess, each varied differently (variation dial,
-        # blending); the other guesses are fallbacks if it can't draw.
+        # One subject for the whole turn: every candidate draws it. The other guesses
+        # are fallbacks only if it can't draw.
+        order = choose_turn_subject(order, report, rng)
         order = [order[0]] * (RAW_CANDIDATES - 1) + order
 
-    def attempt(subject: str, seed: int, strength: float, alternate: str | None, fraction: float):
-        """One candidate: (rendered image, message, actions, subject) and its variation,
-        or None if it drew nothing."""
-        job_rng = random.Random(seed)
-        ctx = DrawingContext.build(image, strokes, subject, rng=random.Random(job_rng.getrandbits(64)),
-                                   variation=variation, strength=strength)
+    def attempt(subject: str, seed: int, strength: float):
+        """One candidate, drawn entirely by `subject`'s model: (rendered image, message,
+        actions, subject) and its variation, or None if it drew nothing."""
+        ctx = DrawingContext.build(image, strokes, subject, rng=random.Random(seed),
+                                   variation=variation, strength=strength, ink_budget=INK_LIMIT)
         ai_strokes, _ = MODELS[mode](ctx)
-        change = None
-        if alternate and ai_strokes:
-            ai_strokes = _blend_option(ctx, ai_strokes, alternate, fraction, job_rng)
-            change = {"alternate": alternate, "fraction": fraction}
         limited = trim_strokes(ai_strokes)
         if not limited:
             return None
         candidate = (render(image, limited, ctx.mask), "The AI added to your drawing.",
                      [stroke_to_action(s) for s in limited], subject)
-        return candidate, ({**(change or {}), "strength": strength} if variation == "latent" else change)
+        return candidate, ({"strength": strength} if variation == "latent" else None)
 
     # With random subjects a turn needs up to RAW_CANDIDATES different models: load
     # (and on first use download) them in parallel. Drawing itself stays sequential;
     # numpy already uses several cores per candidate.
-    _preload(list(dict.fromkeys(order[:RAW_CANDIDATES] + (alternates if recognized else []))), variation)
+    _preload(list(dict.fromkeys(order[:RAW_CANDIDATES])), variation)
     for subject in order:
         if len(candidates) == RAW_CANDIDATES:
             break
         if subject in failed:
             continue
-        alternate = alternates[len(candidates) % len(alternates)] if recognized and alternates else None
         strength = rng.uniform(*latent.DUEL_STRENGTH) if variation == "latent" else 0.0
-        fraction = rng.uniform(*blend.DUEL_RANGE) if alternate else 0.0
         try:
-            result = attempt(subject, rng.getrandbits(64), strength, alternate, fraction)
+            result = attempt(subject, rng.getrandbits(64), strength)
         except Exception as exc:  # noqa: BLE001 -- try another subject
             log.exception("drawing model %r failed for %r", mode, subject)
             errors.append(f"{subject}: {exc}")
@@ -277,21 +292,38 @@ def generate_drawing(
         log.warning("Could not make two AI choices: %s", "; ".join(errors))
         raise RuntimeError("The AI couldn't make two choices this turn")
 
+    # Builds toward its subject? How strongly the recognizer reads the drawing as each
+    # candidate's subject, before and with the candidate's strokes.
     t = time.perf_counter()
-    (i, j), distance, average = _most_different_pair([c[0] for c in candidates])
+    toward = None
+    if recognizer.available():
+        human = [s.points for s in strokes]
+        before = dict(recognizer.recognize(human)) if human else {}
+        toward = [(before.get(c[3], 0.0),
+                   dict(recognizer.recognize(human + [s.points for s in strokes_from_actions(c[2])]))
+                   .get(c[3], 0.0)) for c in candidates]
+    timings["toward"] = time.perf_counter() - t
+
+    t = time.perf_counter()
+    allowed = _builds_toward([after for _, after in toward]) if toward else None
+    (i, j), distance, average = _most_different_pair([c[0] for c in candidates], allowed)
     timings["variety"] = time.perf_counter() - t
-    report["variety"] = {"candidates": len(candidates), "distance": distance, "averageDistance": average}
+    report["variety"] = {"candidates": len(candidates), "eligible": sum(allowed) if allowed else len(candidates),
+                         "distance": distance, "averageDistance": average}
+    if toward:
+        report["toward"] = [{"subject": candidates[x][3], "before": toward[x][0], "after": toward[x][1]}
+                            for x in (i, j)]
     if recognized:
         report["recognition"]["variations"] = [changes[i], changes[j]]
     return [candidates[i], candidates[j]]
 
 
-def _greedy(image: Image.Image, strokes: list[Stroke], subjects: list[str], alternates: list[str],
+def _greedy(image: Image.Image, strokes: list[Stroke], subjects: list[str],
             recognized: bool, rng: random.Random, iterations: int, scorer: Scorer | None | str,
-            report: dict[str, Any], objective: str, variation: str = "latent"):
+            report: dict[str, Any], objective: str, variation: str = "handoff"):
     """One candidate: the most creative of `iterations` tries, using only as much ink
-    as the human drew this turn. Recognized: all draw subjects[0], blended with the
-    alternates. Random: spread across subjects."""
+    as the human drew this turn. Recognized: all draw subjects[0]. Random: spread
+    across subjects."""
     budget = report["humanInk"]
     report["inkBudget"] = budget
     if budget < MIN_INK:
@@ -301,7 +333,7 @@ def _greedy(image: Image.Image, strokes: list[Stroke], subjects: list[str], alte
 
     ctx = DrawingContext.build(image, strokes, subjects[0], rng=random.Random(rng.getrandbits(64)),
                                ink_budget=budget, iterations=max(1, iterations), subjects=subjects,
-                               recognized=recognized, alternates=alternates, objective=objective,
+                               recognized=recognized, objective=objective,
                                variation=variation,
                                scorer=scorer, report=report)
     t = time.perf_counter()
@@ -320,13 +352,12 @@ def _greedy(image: Image.Image, strokes: list[Stroke], subjects: list[str], alte
     result = render(image, ai_strokes, ctx.mask)
     report["timings"]["render"] = time.perf_counter() - t
     subject = report.pop("chosenSubject", subjects[0])  # returned in the tuple, not the report
-    chosen_blend = report.pop("chosenBlend", None)
-    if variation == "latent":
-        g = report.get("greedy", {})
-        if g.get("candidates"):
-            chosen_blend = {**(chosen_blend or {}), "strength": g["candidates"][g["chosenIndex"]]["strength"]}
+    variation_info = None
+    g = report.get("greedy", {})
+    if variation == "latent" and g.get("candidates"):
+        variation_info = {"strength": g["candidates"][g["chosenIndex"]]["strength"]}
     if recognized:
-        report["recognition"]["variations"] = [chosen_blend]
+        report["recognition"]["variations"] = [variation_info]
     return [(result, message, [stroke_to_action(s) for s in ai_strokes], subject)]
 
 

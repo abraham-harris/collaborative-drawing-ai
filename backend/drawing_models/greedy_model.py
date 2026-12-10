@@ -10,8 +10,7 @@ turn, split between strokes however the drawing it generates splits it.
    Temperatures are spread from cautious to adventurous. Each candidate stops
    when it runs out of ink and is trimmed to exactly the budget.
    With recognition (ctx.recognized), every candidate draws what the drawing
-   most looks like, and most of them hand part of their ink (up to 40%) to the
-   model for another plausible reading (see blend.py). With random subjects,
+   most looks like, entirely with that subject's model. With random subjects,
    candidates are spread across a few random subjects instead.
 2. Score every candidate as part of the whole drawing:
    - value: AuDrA's creativity rating, and how clearly the drawing still reads
@@ -32,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import blend, latent, recognizer, sketch_rnn
+from . import latent, recognizer, sketch_rnn
 from .canvas import DrawingContext, render
 from .strokes import Point, Stroke, path_length, simplify, trim_to_length
 
@@ -90,23 +89,8 @@ def _generate_candidates(subject: str, n: int, temps: list[float], ctx: DrawingC
             if ink >= MIN_INK:
                 candidates.append({"subject": subject, "strategy": strategy, "extends": target,
                                    "temperature": float(temperature), "lines": new, "ink": ink, "k": k,
-                                   "strength": float(strength), "alternate": None, "fraction": 0.0})
+                                   "strength": float(strength)})
     return candidates
-
-
-def _blend(candidates: list[dict], ctx: DrawingContext, human: list[list[Point]], budget: float,
-           nrng: np.random.Generator) -> None:
-    """Hand part of most candidates' ink to the alternate readings (in place)."""
-    n = len(candidates)
-    fractions = list(np.linspace(0.0, blend.MAX_FRACTION, n)) if n > 1 else [blend.MAX_FRACTION / 2]
-    ctx.rng.shuffle(fractions)
-    alternates = [ctx.alternates[i % len(ctx.alternates)] if f > 0 else None for i, f in enumerate(fractions)]
-    k = candidates[0]["k"]
-    rows = blend.handoff([c["lines"] for c in candidates], human, alternates, fractions, budget,
-                         k, [c["temperature"] for c in candidates], ctx.width, ctx.height, nrng,
-                         load=latent.reader(ctx, k, nrng))
-    for c, lines, alt, f in zip(candidates, rows, alternates, fractions):
-        c.update(lines=lines, ink=sum(path_length(s) for s in lines), alternate=alt, fraction=float(f) if alt else 0.0)
 
 
 def _surprises(ctx: DrawingContext, candidates: list[dict], human: list[list[Point]]) -> list[float]:
@@ -179,14 +163,12 @@ def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
     strengths = list(np.linspace(0.0, latent.MAX_STRENGTH, ctx.iterations)) if ctx.variation == "latent" else None
     if strengths:
         ctx.rng.shuffle(strengths)
-    blending = ctx.recognized and bool(ctx.alternates)
-    # Recognition: every candidate starts as the recognized subject. Random: spread across subjects.
-    subjects = [ctx.subject] if blending else (ctx.subjects or [ctx.subject])
-    preload = subjects + (ctx.alternates if blending else [])
-    if len(preload) > 1:  # download/load several subjects' weights at once
-        with ThreadPoolExecutor(len(preload)) as pool:
+    # Recognition: every candidate draws the recognized subject. Random: spread across subjects.
+    subjects = [ctx.subject] if ctx.recognized else (ctx.subjects or [ctx.subject])
+    if len(subjects) > 1:  # download/load several subjects' weights at once
+        with ThreadPoolExecutor(len(subjects)) as pool:
             kind = "vae" if ctx.variation == "latent" else "gen"
-            list(pool.map(lambda s: sketch_rnn.load(s, kind), preload))
+            list(pool.map(lambda s: sketch_rnn.load(s, kind), subjects))
     candidates = []
     for g, subject in enumerate(subjects):
         n = ctx.iterations // len(subjects) + (1 if g < ctx.iterations % len(subjects) else 0)
@@ -198,11 +180,6 @@ def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
     timings["generate"] = time.perf_counter() - t
     if not candidates:
         return [], ""
-    if blending:
-        t = time.perf_counter()
-        _blend(candidates, ctx, human, budget, nrng)
-        candidates = [c for c in candidates if c["ink"] >= MIN_INK]
-        timings["blend"] = time.perf_counter() - t
 
     # Value part 1: AuDrA scores every candidate as part of the whole drawing, in one batch.
     t = time.perf_counter()
@@ -239,8 +216,6 @@ def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
             "strategy": c["strategy"], "extends": c["extends"], "temperature": c["temperature"], "ink": c["ink"],
             "score": a, "recognizability": r, "surprise": s, "value": v, "novelty": n, "creativity": cr,
             "strength": c.get("strength", 0.0),
-            "blend": ({"alternate": c["alternate"] if show_subjects else None, "fraction": c["fraction"]}
-                      if c["alternate"] else None),
         } for c, a, r, s, v, n, cr in zip(candidates, audra, recog, surprise, value, novelty, combined)],
         "averageScore": sum(scored) / len(scored) if scored else None,
         "averageSurprise": sum(surprise) / len(surprise),
@@ -248,13 +223,11 @@ def generate(ctx: DrawingContext) -> tuple[list[Stroke], str]:
         "chosenScore": audra[best],
     })
     ctx.report["chosenSubject"] = chosen["subject"]
-    if chosen["alternate"]:
-        ctx.report["chosenBlend"] = {"alternate": chosen["alternate"], "fraction": chosen["fraction"]}
 
     how = "new strokes" if chosen["strategy"] == "complete" else "extending one of your lines"
     if show_subjects:
         name = chosen["subject"].replace("_", " ")
-        how = f"a {name}" + (f" finished as a {chosen['alternate'].replace('_', ' ')}" if chosen["alternate"] else "") + f", {how}"
+        how = f"a {name}, {how}"
     if ctx.objective == "audra":
         verdict = f"one AuDrA rated most creative ({audra[best]:.2f})" if scored else "first (unscored)"
     else:
