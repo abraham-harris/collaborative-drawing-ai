@@ -4,8 +4,9 @@ A small CNN (trained by training/train_recognizer.py on Quick, Draw!'s 28x28
 bitmaps) scores the drawing against the 95 subjects the AI can draw. It runs in
 numpy, so recognition needs no PyTorch and takes a few milliseconds.
 
-Each turn, `choose_subject` picks what the AI draws: usually what the drawing
-most looks like (the obvious reading), sometimes another plausible guess.
+In the duel, one option draws what the drawing most looks like (the obvious
+reading) and the other a less obvious guess (`choose_reinterpretation`). Greedy
+draws `choose_subject`: usually the top guess, sometimes another plausible one.
 """
 
 from __future__ import annotations
@@ -114,5 +115,15 @@ def choose_subject(guesses: list[tuple[str, float]], rng: random.Random) -> str:
     confident reading (cat 91%, pig 4%) is drawn about 5 turns in 6; an ambiguous one
     shares the turns more evenly."""
     pool = [guesses[0]] + [(s, p) for s, p in guesses[1:TOP_K] if p >= MIN_PROBABILITY]
+    return rng.choices([s for s, _ in pool], weights=[p ** (1 / FLATTEN) for _, p in pool])[0]
+
+
+def choose_reinterpretation(guesses: list[tuple[str, float]], rng: random.Random) -> str | None:
+    """A less obvious reading of the drawing: one of the other top guesses (at least
+    MIN_PROBABILITY likely, else the runner-up), sampled with flattened probabilities.
+    None if there's only one guess."""
+    pool = [(s, p) for s, p in guesses[1:TOP_K] if p >= MIN_PROBABILITY] or guesses[1:2]
+    if not pool:
+        return None
     return rng.choices([s for s, _ in pool], weights=[p ** (1 / FLATTEN) for _, p in pool])[0]
 

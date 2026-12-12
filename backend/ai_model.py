@@ -98,21 +98,25 @@ def _embed(image: Image.Image) -> np.ndarray:
                cells_per_block=(2, 2), feature_vector=True)
 
 
-def _most_different_pair(images: list[Image.Image], allowed: list[bool] | None = None
-                         ) -> tuple[tuple[int, int], float, float]:
+def _most_different_pair(images: list[Image.Image], groups: list[str] | None = None,
+                         allowed: list[bool] | None = None) -> tuple[tuple[int, int], float, float]:
     """((i, j), distance, average distance): the two images whose HOG embeddings are
     furthest apart (cosine distance), and the average over all pairs for comparison.
-    With `allowed`, only allowed images are paired (if at least two are)."""
+    With `groups` (e.g. each image's subject), i and j are from different groups when
+    possible. With `allowed`, only allowed images are paired (if at least two are)."""
     embeddings = np.stack([_embed(image) for image in images])
     dist_matrix = 1.0 - cosine_similarity(embeddings)
     n = len(images)
     if allowed is not None and sum(allowed) < 2:
         allowed = None
+    mixed = groups is not None and len({g for g, ok in zip(groups, allowed or [True] * n) if ok}) > 1
     best_pair = (0, 1)
     best_distance = -1.0
     for i in range(n):
         for j in range(i + 1, n):
             if allowed is not None and not (allowed[i] and allowed[j]):
+                continue
+            if mixed and groups[i] == groups[j]:
                 continue
             if dist_matrix[i, j] > best_distance:
                 best_distance = dist_matrix[i, j]
@@ -127,17 +131,29 @@ def _pick_most_different(candidates, keep=2):
     (i, j), _, _ = _most_different_pair([c[0] for c in candidates])
     return [candidates[i], candidates[j]]
 
-def _builds_toward(scores: list[float]) -> list[bool]:
+def _builds_toward(scores: list[float], groups: list[str] | None = None) -> list[bool]:
     """Which candidates are eligible for the variety pick: the half whose drawing the
     recognizer reads most strongly as their own subject, and only if it reads as that
     subject at least MIN_READS. This keeps the "most different" pick from choosing
-    scribbles that don't build anything. At least two are always eligible."""
-    order = sorted(range(len(scores)), key=lambda i: -scores[i])
+    scribbles that don't build anything.
+
+    With `groups` (each candidate's subject), each group is judged on its own and
+    always keeps its best candidate, so the pair can still be two different subjects.
+    Without, at least two candidates are always eligible."""
+    if groups is None:
+        order = sorted(range(len(scores)), key=lambda i: -scores[i])
+        keep = [False] * len(scores)
+        for i in order[:max(1, math.ceil(len(scores) * KEEP_TOWARD))]:
+            keep[i] = scores[i] >= MIN_READS
+        if sum(keep) < 2:  # still offer a pair: the two that read best as their subjects
+            keep = [i in order[:2] for i in range(len(scores))]
+        return keep
     keep = [False] * len(scores)
-    for i in order[:max(1, math.ceil(len(scores) * KEEP_TOWARD))]:
-        keep[i] = scores[i] >= MIN_READS
-    if sum(keep) < 2:  # still offer a pair: the two that read best as their subjects
-        keep = [i in order[:2] for i in range(len(scores))]
+    for g in set(groups):
+        members = sorted((i for i, x in enumerate(groups) if x == g), key=lambda i: -scores[i])
+        keep[members[0]] = True
+        for i in members[1:max(1, math.ceil(len(members) * KEEP_TOWARD))]:
+            keep[i] = scores[i] >= MIN_READS
     return keep
 
 
@@ -218,9 +234,10 @@ def generate_drawing(
 
     Greedy returns a single candidate instead (see `_greedy`). `iterations` and
     `scorer` only affect Greedy; `objective` ("novelty-value" or "audra") is how Greedy
-    picks. With `recognize`, one subject is chosen for the turn (choose_turn_subject:
-    usually the top guess, sometimes a less obvious one) and every try draws it; the
-    player gets the most different pair (Greedy: the most creative try). Otherwise each try is a different random subject. Pass a
+    picks. With `recognize`, the tries alternate between what the drawing most looks
+    like (the obvious reading) and one less obvious reading (recognizer.choose_reinterpretation),
+    and the player gets the most different pair of the two subjects. Greedy instead draws
+    one subject (choose_turn_subject) and keeps the most creative try. Otherwise each try is a different random subject. Pass a
     `report` dict to collect ink, recognition, and timings. `variation` "latent" draws with
     SketchRNN's VAE guided by the drawing (drawing_models/latent.py); "handoff" uses the
     decoder-only models.
@@ -246,11 +263,15 @@ def generate_drawing(
     errors = []
     failed = set()
     order, recognized = plan_subjects(strokes, min(MAX_SUBJECT_ATTEMPTS, len(SUBJECTS)), rng, recognize, report)
+    top = order[0]
     if recognized:
-        # One subject for the whole turn: every candidate draws it. The other guesses
-        # are fallbacks only if it can't draw.
-        order = choose_turn_subject(order, report, rng)
-        order = [order[0]] * (RAW_CANDIDATES - 1) + order
+        # Two topics: the candidates alternate between the obvious reading (the top
+        # guess) and one less obvious reading for this turn. The other guesses are
+        # fallbacks if either can't draw.
+        guesses = [(g["subject"], g["probability"]) for g in report["recognition"]["guesses"]]
+        other = recognizer.choose_reinterpretation(guesses, rng)
+        pair = [top, other] if other else [top]
+        order = pair * math.ceil(RAW_CANDIDATES / len(pair)) + [s for s in order if s not in pair]
 
     def attempt(subject: str, seed: int, strength: float):
         """One candidate, drawn entirely by `subject`'s model: (rendered image, message,
@@ -304,17 +325,23 @@ def generate_drawing(
                    .get(c[3], 0.0)) for c in candidates]
     timings["toward"] = time.perf_counter() - t
 
+    # The two options are always different subjects (when at least two drew).
     t = time.perf_counter()
-    allowed = _builds_toward([after for _, after in toward]) if toward else None
-    (i, j), distance, average = _most_different_pair([c[0] for c in candidates], allowed)
+    subjects = [c[3] for c in candidates]
+    allowed = _builds_toward([after for _, after in toward], subjects if recognized else None) if toward else None
+    (i, j), distance, average = _most_different_pair([c[0] for c in candidates], subjects, allowed)
     timings["variety"] = time.perf_counter() - t
     report["variety"] = {"candidates": len(candidates), "eligible": sum(allowed) if allowed else len(candidates),
                          "distance": distance, "averageDistance": average}
+    if rng.random() < 0.5:  # so the obvious reading isn't always option 1
+        i, j = j, i
     if toward:
         report["toward"] = [{"subject": candidates[x][3], "before": toward[x][0], "after": toward[x][1]}
                             for x in (i, j)]
     if recognized:
         report["recognition"]["variations"] = [changes[i], changes[j]]
+        report["recognition"]["readings"] = ["obvious" if candidates[x][3] == top else "reinterpretation"
+                                             for x in (i, j)]
     return [candidates[i], candidates[j]]
 
 

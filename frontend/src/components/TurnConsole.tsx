@@ -23,6 +23,16 @@ const subjectLabel = (s: string) => s.replace(/_/g, ' ');
 const a = (s: string) => `${/^[aeiou]/i.test(s) ? 'an' : 'a'} ${subjectLabel(s)}`;
 const READING_LABEL: Record<Reading, string> = { obvious: 'obvious reading', reinterpretation: 'reinterpretation' };
 
+/** Across the session's duels: how often the player kept each kind of reading. */
+function keptReadings(entries: ConsoleEntry[]): Record<Reading, number> {
+  const tally: Record<Reading, number> = { obvious: 0, reinterpretation: 0 };
+  for (const { report, kept } of entries) {
+    const readings = report.recognition?.readings;
+    if (kept != null && readings && new Set(readings).size > 1) tally[readings[kept]] += 1;
+  }
+  return tally;
+}
+
 const NOT_ANALYZED: Record<string, string> = {
   off: 'not analyzed (Subjects: Random) · picking random subjects',
   blank: 'nothing to analyze yet (blank canvas) · picking random subjects',
@@ -64,6 +74,7 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
   if (subjects.some(Boolean)) {
     const blind = isDuel && kept == null;
     const reading = rec?.reading ? ` [${READING_LABEL[rec.reading]}]` : '';
+    const readings = rec?.readings;
     /** Option i's numbers: how it reads as its subject, and its variation strength. */
     const stats = (i: number) => {
       const v = rec?.variations?.[i];
@@ -73,7 +84,9 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
         v?.strength != null ? `variation ${v.strength.toFixed(2)}` : '',
       ].filter(Boolean).join(', ');
     };
-    const detail = (s: string, i: number) => subjectLabel(s) + (stats(i) ? ` (${stats(i)})` : '');
+    const detail = (s: string, i: number) => subjectLabel(s)
+      + (readings?.[i] ? ` [${READING_LABEL[readings[i]]}]` : '')
+      + (stats(i) ? ` (${stats(i)})` : '');
     const option = (i: number) => `option ${i + 1}${i === kept ? ' (kept)' : ''}`;
     let text: string;
     if (!isDuel) {
@@ -83,7 +96,9 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
         + (blind ? ' · details shown after you choose'
           : ': ' + subjects.map((_, i) => `${option(i)} ${stats(i) || '—'}`).join(' · '));
     } else if (blind) {
-      text = 'two different subjects · shown after you choose';
+      text = readings && new Set(readings).size > 1
+        ? 'one obvious reading, one reinterpretation · which is which shown after you choose'
+        : 'two different subjects · shown after you choose';
     } else {
       text = subjects.map((s, i) => `${option(i)}: ${detail(s, i)}`).join(' · ');
     }
@@ -179,11 +194,18 @@ export default function TurnConsole({ entries, onClear }: Props) {
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
   }, [entries]);
+  const tally = keptReadings(entries);
+  const choices = tally.obvious + tally.reinterpretation;
 
   return (
     <section className="console" aria-label="AI turn console">
       <div className="console-head">
         <span>Console</span>
+        {choices > 0 && (
+          <span className="console-tally" title="Duels where you chose between the obvious reading and a reinterpretation">
+            you kept: obvious {tally.obvious} · reinterpretation {tally.reinterpretation}
+          </span>
+        )}
         <button type="button" className="link" onClick={onClear} disabled={!entries.length}>
           Clear
         </button>

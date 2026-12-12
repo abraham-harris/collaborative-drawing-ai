@@ -58,7 +58,7 @@ export interface SubmitPayload {
 
 export type SubjectSource = 'recognize' | 'random';
 
-/** What a turn draws: the recognizer's top guess, or a less obvious guess. */
+/** An interpretation of the drawing: the recognizer's top guess, or a less obvious guess. */
 export type Reading = 'obvious' | 'reinterpretation';
 
 /** How Greedy picks among its candidates. */
@@ -130,7 +130,9 @@ export interface TurnReport {
   /** What the recognizer thinks the drawing is (only when subjects come from recognition). */
   recognition?: {
     guesses: { subject: string; probability: number }[];
-    /** Duel: whether this turn's subject is the top guess ('obvious') or a less obvious one. */
+    /** Duel: which option draws the top guess ('obvious') and which a less obvious one. */
+    readings?: Reading[];
+    /** Greedy: whether the turn's subject is the top guess or a less obvious one. */
     reading?: Reading;
     /** For each option (drawing-aware models only): how far its latent vector was mixed
      *  away from the drawing's own (0–1). */

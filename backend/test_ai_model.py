@@ -102,23 +102,17 @@ class AITurnTests(unittest.TestCase):
         self.assertEqual(report["variety"]["candidates"], RAW_CANDIDATES)
         self.assertGreaterEqual(report["variety"]["distance"], report["variety"]["averageDistance"])
 
-    def test_recognized_duel_draws_one_chosen_subject_in_every_candidate(self):
+    def test_recognized_duel_offers_two_topics_obvious_and_reinterpretation(self):
         guesses = [("cat", 0.6), ("tiger", 0.3), ("owl", 0.1)]
 
         def draw(ctx):
-            with lock:
-                drawn.append(ctx.subject)
-            y = {"cat": 100, "tiger": 300, "owl": 500}[ctx.subject] + 10 * len(drawn)
+            y = {"cat": 100, "tiger": 300, "owl": 500}[ctx.subject]
             return [Stroke(points=[(100, y), (400, y)])], "generated"
-
-        lock = threading.Lock()
-        readings = set()
 
         image = Image.new("RGB", (800, 600), "white")
         stroke = {"tool": "brush", "points": [{"x": 300, "y": 300}, {"x": 400, "y": 320}]}
-        for seed in range(12):
+        for seed in range(6):
             report = {"timings": {}}
-            drawn = []
             with (patch.dict(MODELS, {"complete": draw}),
                   patch.object(recognizer, "available", lambda: True),
                   # The human's drawing alone reads as `guesses`; with AI strokes, as every
@@ -128,12 +122,10 @@ class AITurnTests(unittest.TestCase):
                   patch.object(ai_model, "_preload", lambda *a: None)):
                 candidates = generate_drawing(image, [stroke], rng=random.Random(seed), report=report,
                                               scorer=None, variation="handoff")
-            self.assertEqual(len(set(drawn)), 1)  # all candidates draw the turn's subject
-            self.assertEqual({c[3] for c in candidates}, set(drawn))
-            reading = report["recognition"]["reading"]
-            self.assertEqual(reading == "obvious", drawn[0] == "cat")
-            readings.add(reading)
-        self.assertEqual(readings, {"obvious", "reinterpretation"})  # both happen across turns
+            readings = report["recognition"]["readings"]
+            self.assertEqual(sorted(readings), ["obvious", "reinterpretation"])
+            for candidate, reading in zip(candidates, readings):
+                self.assertEqual(candidate[3] == "cat", reading == "obvious")
 
     def test_greedy_also_sometimes_draws_a_less_obvious_reading(self):
         guesses = [("cat", 0.6), ("tiger", 0.3), ("owl", 0.1)]
@@ -162,6 +154,23 @@ class AITurnTests(unittest.TestCase):
         self.assertEqual(ai_model._builds_toward([0.9, 0.1, 0.5]), [True, False, True])  # half of 3 rounds up
         # Too few read as their subject: still offer the two that read best.
         self.assertEqual(ai_model._builds_toward([0.9, 0.15, 0.04, 0.01]), [True, True, False, False])
+
+    def test_builds_toward_judges_each_subject_on_its_own(self):
+        scores = [0.9, 0.1, 0.5, 0.15, 0.04, 0.01]
+        subjects = ["cat", "cat", "cat", "pig", "pig", "pig"]
+        # cat: top half (2 of 3). pig: none reach MIN_READS, but its best stays so the
+        # pair can still be two different subjects.
+        self.assertEqual(ai_model._builds_toward(scores, subjects), [True, False, True, True, False, False])
+
+    def test_variety_pick_prefers_two_different_subjects(self):
+        images = [Image.new("RGB", (64, 64), "white") for _ in range(3)]
+        draw = [ImageDraw.Draw(im) for im in images]
+        draw[0].line([(0, 32), (64, 32)], fill="black", width=3)
+        draw[1].line([(32, 0), (32, 64)], fill="black", width=3)
+        draw[2].line([(0, 30), (64, 34)], fill="black", width=3)
+        # 0 and 1 are the most different, but they're both cats.
+        (i, j), _, _ = ai_model._most_different_pair(images, ["cat", "cat", "pig"])
+        self.assertIn(2, (i, j))
 
     def test_variety_pick_only_pairs_candidates_that_build_toward_their_subject(self):
         # 0 and 1 are the most different pair, but 1 doesn't build toward its subject.

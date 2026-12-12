@@ -229,6 +229,7 @@ button.link { border: none; background: none; text-decoration: underline; paddin
   border-bottom: 1px solid #2c2a35;
 }
 .console-head .link { color: #9a97a6; font-size: 0.75rem; text-transform: none; letter-spacing: 0; }
+.console-tally { margin-left: auto; text-transform: none; letter-spacing: 0; color: #c9c6d4; }
 .console-body {
   max-height: 260px;
   overflow-y: auto;

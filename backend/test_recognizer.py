@@ -23,6 +23,17 @@ class RecognizerTests(unittest.TestCase):
         self.assertEqual({recognizer.choose_subject([("flower", 0.99), ("bee", 0.001)], rng) for _ in range(50)},
                          {"flower"})
 
+    def test_reinterpretation_is_never_the_top_guess(self):
+        guesses = [("cat", 0.6), ("tiger", 0.32), ("owl", 0.08), ("bee", 0.001)]
+        rng = random.Random(0)
+        counts = Counter(recognizer.choose_reinterpretation(guesses, rng) for _ in range(4000))
+        self.assertEqual(set(counts), {"tiger", "owl"})  # bee is below MIN_PROBABILITY
+        # Flattened: sqrt(.08) / (sqrt(.32) + sqrt(.08)) = 1/3 (plain probability: 20%).
+        self.assertAlmostEqual(counts["owl"] / 4000, 1 / 3, delta=0.03)
+        # No plausible runner-up: still the runner-up, so the duel has two topics.
+        self.assertEqual(recognizer.choose_reinterpretation([("flower", 0.99), ("bee", 0.001)], rng), "bee")
+        self.assertIsNone(recognizer.choose_reinterpretation([("flower", 1.0)], rng))
+
     def test_drawing_is_centered_and_fits_like_quick_draw(self):
         image = recognizer.rasterize([[(100, 100), (500, 100)], [(100, 300), (500, 300)]])
         self.assertEqual(image.shape, (28, 28))
