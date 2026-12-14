@@ -26,7 +26,7 @@ export default function App() {
   const [turn, setTurn] = useState(1);
   const [phase, setPhase] = useState<Phase>('human');
   const [candidates, setCandidates] = useState<AICandidate[] | null>(null);
-  const [totalTurns, setTotalTurns] = useState(DEFAULT_TURNS);
+  const [totalTurns, setTotalTurns] = useState<number | null>(DEFAULT_TURNS);
   const [greedyIterations, setGreedyIterations] = useState(DEFAULT_GREEDY_ITERATIONS);
   const [subjectSource, setSubjectSource] = useState<SubjectSource>(DEFAULT_SUBJECT_SOURCE);
   const [greedyObjective, setGreedyObjective] = useState<GreedyObjective>(DEFAULT_GREEDY_OBJECTIVE);
@@ -84,7 +84,7 @@ export default function App() {
     setAiMessage(candidate.message);
     setCandidates(null);
     setConsoleEntries((entries) => entries.map((e, i) => (i === entries.length - 1 ? { ...e, kept: index } : e)));
-    if (turn >= totalTurns) {
+    if (totalTurns !== null && turn >= totalTurns) {
       setPhase('done');
     } else {
       setTurn((value) => value + 1);
@@ -104,9 +104,9 @@ export default function App() {
   };
 
   // Raising the turn count after the last turn picks the game back up.
-  const handleTotalTurnsChange = (value: number) => {
+  const handleTotalTurnsChange = (value: number | null) => {
     setTotalTurns(value);
-    if (phase === 'done' && value > turn) {
+    if (phase === 'done' && (value === null || value > turn)) {
       setTurn((t) => t + 1);
       setPhase('human');
       setCreativityScore(null);
@@ -196,7 +196,7 @@ export default function App() {
       <header className="app-header">
         <h1>Co-Drawing with AI</h1>
         <div className="turn-info">
-          <span className="turn-badge">Turn {turn} / {totalTurns}</span>
+          <span className="turn-badge">Turn {turn} / {totalTurns ?? 'N/A'}</span>
           <span className={`status status-${phase}`} role="status">
             {phase === 'ai' && <span className="spinner" aria-hidden />}
             {status}

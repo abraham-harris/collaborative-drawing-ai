@@ -135,7 +135,7 @@ clamped to 0–1 and should not be interpreted as a general creativity score.
 
 ## AI drawing models
 
-The **AI partner** switch selects Complete or Continue for both AI choices, or Greedy. **Turns** sets how long the game lasts; **Finish drawing** still ends it early, and raising Turns after the last turn picks the game back up. **Subjects** chooses where the AI's subjects (out of 95 Quick, Draw! categories) come from: *Recognize drawing* (the default; see below) or *Random*.
+The **AI partner** switch selects Complete or Continue for both AI choices, or Greedy. **Turns** sets how long the game lasts, or **N/A** leaves it open until **Finish drawing** is pressed. **Finish drawing** also ends a fixed-length game early, and raising Turns after the last turn picks the game back up. **Subjects** chooses where the AI's subjects (out of 95 Quick, Draw! categories) come from: *Recognize drawing* (the default; see below) or *Random*.
 
 | Mode | File | What it does |
 |---|---|---|

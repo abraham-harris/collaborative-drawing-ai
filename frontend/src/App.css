@@ -199,7 +199,7 @@ button.link { border: none; background: none; text-decoration: underline; paddin
 .credits a { color: inherit; }
 
 .number-setting { display: inline-flex; align-items: center; gap: 8px; }
-.number-setting input {
+.number-setting input, .number-setting select {
   width: 4.2em;
   font: inherit;
   color: var(--text);
@@ -208,6 +208,7 @@ button.link { border: none; background: none; text-decoration: underline; paddin
   border-radius: 8px;
   padding: 5px 6px;
 }
+.number-setting select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Turn console */
 .console {

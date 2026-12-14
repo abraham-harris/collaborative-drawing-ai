@@ -35,7 +35,7 @@ export interface SubmitPayload {
   /** 1-based index of the current turn. */
   turn: number;
   /** How many turns this game has. */
-  totalTurns: number;
+  totalTurns: number | null;
   width: number;
   height: number;
   /** The full current canvas as a PNG data URL ("data:image/png;base64,..."). */
@@ -106,7 +106,7 @@ export interface GreedyCandidate {
 /** What happened during one AI turn (see backend/server.py and ai_model.py). Times are seconds. */
 export interface TurnReport {
   turn: number;
-  totalTurns: number;
+  totalTurns: number | null;
   mode: AIMode;
   /** px of line the human drew this turn, and the most the AI could use. */
   humanInk?: number;

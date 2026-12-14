@@ -7,10 +7,10 @@ interface Props {
   mode: AIMode;
   onChange: (mode: AIMode) => void;
   disabled: boolean;
-  totalTurns: number;
+  totalTurns: number | null;
   /** Lowest allowed turn count (the current turn: you can't end before it). */
   minTurns: number;
-  onTotalTurnsChange: (turns: number) => void;
+  onTotalTurnsChange: (turns: number | null) => void;
   iterations: number;
   onIterationsChange: (iterations: number) => void;
   /** Turn and candidate counts can still change while the AI's options are shown. */
@@ -61,13 +61,16 @@ export default function ModeSelector({ mode, onChange, disabled, totalTurns, min
           {VARIATIONS.map((v) => <option key={v.id} value={v.id} title={v.description}>{v.label}</option>)}
         </select>
       </label>
-      <label className="number-setting" title="How many turns you and the AI take; Finish drawing ends early">
+      <label className="number-setting" title="N/A has no turn limit; use Finish drawing to end">
         <span className="mode-title">Turns</span>
-        <input type="number" min={minTurns} max={MAX_TURNS} value={totalTurns} disabled={settingsDisabled}
+        <select value={totalTurns === null ? 'na' : String(totalTurns)} disabled={settingsDisabled}
           onChange={(e) => {
-            const n = clampInput(e.target.value, minTurns, MAX_TURNS);
-            if (n !== null) onTotalTurnsChange(n);
-          }} />
+            onTotalTurnsChange(e.target.value === 'na' ? null : Number(e.target.value));
+          }}>
+          <option value="na">N/A</option>
+          {Array.from({ length: Math.max(MAX_TURNS, minTurns) - minTurns + 1 }, (_, i) => minTurns + i)
+            .map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
       </label>
       {mode === 'greedy' && (
         <label className="number-setting" title="How many drawings Greedy tries before keeping the most creative">
