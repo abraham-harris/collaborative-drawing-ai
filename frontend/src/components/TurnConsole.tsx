@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AI_MODES } from '../config';
+import { READING_LABEL } from '../types';
 import type { Reading, TurnReport } from '../types';
 
 export interface ConsoleEntry {
@@ -21,7 +22,6 @@ const modeLabel = (id: string) => AI_MODES.find((m) => m.id === id)?.label ?? id
 const subjectLabel = (s: string) => s.replace(/_/g, ' ');
 /** "a cat", "an owl". */
 const a = (s: string) => `${/^[aeiou]/i.test(s) ? 'an' : 'a'} ${subjectLabel(s)}`;
-const READING_LABEL: Record<Reading, string> = { obvious: 'obvious reading', reinterpretation: 'reinterpretation' };
 
 /** Across the session's duels: how often the player kept each kind of reading. */
 function keptReadings(entries: ConsoleEntry[]): Record<Reading, number> {
@@ -61,7 +61,7 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
     out.push({
       key: 'sees',
       label: 'analyzed',
-      text: `looks most like ${a(top.subject)} (${pct(top.probability)})`
+      text: `top guess: ${subjectLabel(top.subject)} (${pct(top.probability)})`
         + (rest.length ? ` · also ${rest.map((g) => `${subjectLabel(g.subject)} ${pct(g.probability)}`).join(', ')}` : ''),
     });
   } else if (r.subjectsFrom && r.subjectsFrom !== 'recognized') {
@@ -75,19 +75,19 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
     const blind = isDuel && kept == null;
     const reading = rec?.reading ? ` [${READING_LABEL[rec.reading]}]` : '';
     const readings = rec?.readings;
-    /** Option i's numbers: how it reads as its subject, and its variation strength. */
+    /** Option i's subject probability before and after the AI adds strokes. */
     const stats = (i: number) => {
       const v = rec?.variations?.[i];
       const tw = r.toward?.[i];
       return [
-        tw ? `reads as ${subjectLabel(tw.subject)} ${pct(tw.before)} → ${pct(tw.after)}` : '',
+        tw ? `recognizer: ${subjectLabel(tw.subject)} ${pct(tw.before)} before → ${pct(tw.after)} after` : '',
         v?.strength != null ? `variation ${v.strength.toFixed(2)}` : '',
       ].filter(Boolean).join(', ');
     };
     const detail = (s: string, i: number) => subjectLabel(s)
       + (readings?.[i] ? ` [${READING_LABEL[readings[i]]}]` : '')
       + (stats(i) ? ` (${stats(i)})` : '');
-    const option = (i: number) => `option ${i + 1}${i === kept ? ' (kept)' : ''}`;
+    const option = (i: number) => `${readings?.[i] ? READING_LABEL[readings[i]] : `option ${i + 1}`}${i === kept ? ' (kept)' : ''}`;
     let text: string;
     if (!isDuel) {
       text = detail(subjects[0], 0) + reading;
@@ -97,7 +97,7 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
           : ': ' + subjects.map((_, i) => `${option(i)} ${stats(i) || '—'}`).join(' · '));
     } else if (blind) {
       text = readings && new Set(readings).size > 1
-        ? 'one obvious reading, one reinterpretation · which is which shown after you choose'
+        ? 'one most likely subject, one alternative · subjects and scores shown after you choose'
         : 'two different subjects · shown after you choose';
     } else {
       text = subjects.map((s, i) => `${option(i)}: ${detail(s, i)}`).join(' · ');
@@ -109,11 +109,11 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
     out.push({
       key: 'variety',
       label: 'variety',
-      text: `${r.variety.candidates} drawn`
+      text: `${r.variety.candidates} candidate drawings generated`
         + (r.variety.eligible != null && r.variety.eligible < r.variety.candidates
-          ? ` · ${r.variety.eligible} build toward their subject` : '')
-        + ' · offered the 2 most different'
-        + ` (HOG distance ${r.variety.distance.toFixed(2)} vs ${r.variety.averageDistance.toFixed(2)} average)`,
+          ? ` · ${r.variety.eligible} passed the subject match filter` : '')
+        + ' · offered the most visually different eligible pair'
+        + ` (visual difference ${r.variety.distance.toFixed(2)} vs ${r.variety.averageDistance.toFixed(2)} average, measured by HOG)`,
     });
   }
 
@@ -137,7 +137,7 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
         text: `#${(g.chosenIndex ?? 0) + 1}: ${chosen.strategy}, temp ${chosen.temperature.toFixed(2)}`
           + (chosen.strength ? `, variation ${chosen.strength.toFixed(2)}` : '')
           + ` · value ${chosen.value.toFixed(2)} · novelty ${chosen.novelty.toFixed(2)}`
-          + (chosen.recognizability != null ? ` · reads as subject ${Math.round(chosen.recognizability * 100)}%` : ''),
+          + (chosen.recognizability != null ? ` · recognizer score for subject ${Math.round(chosen.recognizability * 100)}%` : ''),
       });
     }
     out.push({
@@ -165,14 +165,14 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
     });
     const k = options[kept ?? 0];
     if (k?.after != null) {
-      out.push({ key: 'drawing', label: 'drawing', text: `${score(r.before)} → ${score(k.after)} (${signed(k.after - r.before)})` });
+      out.push({ key: 'score-change', label: 'AuDrA change', text: `whole drawing ${score(r.before)} before AI → ${score(k.after)} after AI (${signed(k.after - r.before)})` });
     }
   } else if (options[0]?.after != null) {
     const o = options[0];
     out.push({
       key: 'audra',
       label: 'AuDrA',
-      text: `drawing ${score(r.before)} → ${score(o.after)} (${signed(o.after! - r.before)}) · AI strokes alone ${score(o.aiOnly)}`,
+      text: `whole drawing ${score(r.before)} before AI → ${score(o.after)} after AI (${signed(o.after! - r.before)}) · AI strokes alone ${score(o.aiOnly)}`,
     });
   }
 
@@ -191,26 +191,31 @@ function lines({ report: r, kept }: ConsoleEntry): { key: string; label: string;
 /** A console-style log under the canvas: one block per AI turn. */
 export default function TurnConsole({ entries, onClear }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
-  }, [entries]);
+    if (expanded) bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
+  }, [entries, expanded]);
   const tally = keptReadings(entries);
   const choices = tally.obvious + tally.reinterpretation;
 
   return (
     <section className="console" aria-label="AI turn console">
-      <div className="console-head">
+      <div className={`console-head${expanded ? ' is-open' : ''}`}>
         <span>Console</span>
         {choices > 0 && (
-          <span className="console-tally" title="Duels where you chose between the obvious reading and a reinterpretation">
-            you kept: obvious {tally.obvious} · reinterpretation {tally.reinterpretation}
+          <span className="console-tally" title="Duels where you chose between the top guess and an alternative subject">
+            you kept: most likely {tally.obvious} · alternative {tally.reinterpretation}
           </span>
         )}
-        <button type="button" className="link" onClick={onClear} disabled={!entries.length}>
-          Clear
+        <button type="button" className="link" aria-expanded={expanded} aria-controls="turn-console-body"
+          onClick={() => setExpanded((open) => !open)}>
+          {expanded ? 'Hide' : 'Show'}
         </button>
+        {expanded && <button type="button" className="link" onClick={onClear} disabled={!entries.length}>
+          Clear
+        </button>}
       </div>
-      <div className="console-body" ref={bodyRef} role="log">
+      <div className="console-body" id="turn-console-body" ref={bodyRef} role="log" hidden={!expanded}>
         {!entries.length && <div className="console-empty">AI turn reports will appear here.</div>}
         {entries.map((entry, i) => (
           <div className="console-entry" key={i}>

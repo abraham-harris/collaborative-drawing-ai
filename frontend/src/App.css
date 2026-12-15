@@ -220,6 +220,7 @@ button.link { border: none; background: none; text-decoration: underline; paddin
 }
 .console-head {
   display: flex;
+  gap: 8px;
   justify-content: space-between;
   align-items: center;
   padding: 6px 12px;
@@ -227,8 +228,8 @@ button.link { border: none; background: none; text-decoration: underline; paddin
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: #9a97a6;
-  border-bottom: 1px solid #2c2a35;
 }
+.console-head.is-open { border-bottom: 1px solid #2c2a35; }
 .console-head .link { color: #9a97a6; font-size: 0.75rem; text-transform: none; letter-spacing: 0; }
 .console-tally { margin-left: auto; text-transform: none; letter-spacing: 0; color: #c9c6d4; }
 .console-body {
@@ -239,6 +240,7 @@ button.link { border: none; background: none; text-decoration: underline; paddin
   font-size: 0.8rem;
   line-height: 1.5;
 }
+.console-body[hidden] { display: none; }
 .console-empty { color: #77748a; }
 .console-entry + .console-entry { margin-top: 10px; }
 .console-title { color: #b8adff; }

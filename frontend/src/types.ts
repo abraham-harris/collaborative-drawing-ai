@@ -61,6 +61,12 @@ export type SubjectSource = 'recognize' | 'random';
 /** An interpretation of the drawing: the recognizer's top guess, or a less obvious guess. */
 export type Reading = 'obvious' | 'reinterpretation';
 
+/** Display names for the recognizer's subject roles. The API keeps its existing keys. */
+export const READING_LABEL: Record<Reading, string> = {
+  obvious: 'most likely',
+  reinterpretation: 'alternative',
+};
+
 /** How Greedy picks among its candidates. */
 export type GreedyObjective = 'novelty-value' | 'audra';
 
