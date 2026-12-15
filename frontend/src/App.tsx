@@ -9,9 +9,8 @@ import {
   DEFAULT_SUBJECT_SOURCE, DEFAULT_TURNS, DEFAULT_VARIATION,
   INK_LIMIT,
 } from './config';
-import {
-  READING_LABEL, type AICandidate, type AIMode, type BrushSettings, type DrawAction,
-  type GreedyObjective, type Phase, type SubjectSource, type Variation,
+import type {
+  AICandidate, AIMode, BrushSettings, DrawAction, GreedyObjective, Phase, SubjectSource, Variation,
 } from './types';
 import './App.css';
 
@@ -245,16 +244,13 @@ export default function App() {
         <section className="candidate-section" aria-label="AI drawing choices">
           <h2>Choose one drawing to keep</h2>
           <div className="candidate-grid">
-            {candidates.map((candidate, index) => {
-              const reading = consoleEntries.at(-1)?.report.recognition?.readings?.[index];
-              return (
-                <button key={index} type="button" className="candidate"
-                  onClick={() => void handleChoose(candidate, index)}>
-                  <img src={candidate.image} alt={`AI drawing option ${index + 1}`} />
-                  <span>Keep {reading ? READING_LABEL[reading] : `option ${index + 1}`}</span>
-                </button>
-              );
-            })}
+            {candidates.map((candidate, index) => (
+              <button key={index} type="button" className="candidate"
+                onClick={() => void handleChoose(candidate, index)}>
+                <img src={candidate.image} alt={`AI drawing option ${index + 1}`} />
+                <span>Keep option {index + 1}</span>
+              </button>
+            ))}
           </div>
         </section>
       )}
