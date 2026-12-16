@@ -1,7 +1,7 @@
 import {
-  AI_MODES, GREEDY_OBJECTIVES, MAX_GREEDY_ITERATIONS, MAX_TURNS, SUBJECT_SOURCES, VARIATIONS,
+  AI_MODES, GREEDY_OBJECTIVES, MAX_GREEDY_ITERATIONS, MAX_TURNS, SUBJECT_SOURCES,
 } from '../config';
-import type { AIMode, GreedyObjective, SubjectSource, Variation } from '../types';
+import type { AIMode, GreedyObjective, SubjectSource } from '../types';
 
 interface Props {
   mode: AIMode;
@@ -19,8 +19,6 @@ interface Props {
   onSubjectSourceChange: (source: SubjectSource) => void;
   objective: GreedyObjective;
   onObjectiveChange: (objective: GreedyObjective) => void;
-  variation: Variation;
-  onVariationChange: (variation: Variation) => void;
 }
 
 /** Parse a number input, clamped to [min, max]; null while the field is empty or invalid. */
@@ -32,7 +30,7 @@ function clampInput(value: string, min: number, max: number): number | null {
 
 export default function ModeSelector({ mode, onChange, disabled, totalTurns, minTurns, onTotalTurnsChange,
   iterations, onIterationsChange, settingsDisabled, subjectSource, onSubjectSourceChange,
-  objective, onObjectiveChange, variation, onVariationChange }: Props) {
+  objective, onObjectiveChange }: Props) {
   const current = AI_MODES.find((m) => m.id === mode);
   return (
     <div className="mode-bar">
@@ -52,13 +50,6 @@ export default function ModeSelector({ mode, onChange, disabled, totalTurns, min
         <select value={subjectSource} disabled={disabled}
           onChange={(e) => onSubjectSourceChange(e.target.value as SubjectSource)}>
           {SUBJECT_SOURCES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-        </select>
-      </label>
-      <label className="subject-select" title={VARIATIONS.find((v) => v.id === variation)?.description}>
-        <span className="mode-title">Models</span>
-        <select value={variation} disabled={disabled}
-          onChange={(e) => onVariationChange(e.target.value as Variation)}>
-          {VARIATIONS.map((v) => <option key={v.id} value={v.id} title={v.description}>{v.label}</option>)}
         </select>
       </label>
       <label className="number-setting" title="N/A has no turn limit; use Finish drawing to end">

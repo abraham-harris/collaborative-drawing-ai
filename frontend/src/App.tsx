@@ -10,7 +10,7 @@ import {
   INK_LIMIT,
 } from './config';
 import type {
-  AICandidate, AIMode, BrushSettings, DrawAction, GreedyObjective, Phase, SubjectSource, Variation,
+  AICandidate, AIMode, BrushSettings, DrawAction, GreedyObjective, Phase, SubjectSource,
 } from './types';
 import './App.css';
 
@@ -30,7 +30,6 @@ export default function App() {
   const [greedyIterations, setGreedyIterations] = useState(DEFAULT_GREEDY_ITERATIONS);
   const [subjectSource, setSubjectSource] = useState<SubjectSource>(DEFAULT_SUBJECT_SOURCE);
   const [greedyObjective, setGreedyObjective] = useState<GreedyObjective>(DEFAULT_GREEDY_OBJECTIVE);
-  const [variation, setVariation] = useState<Variation>(DEFAULT_VARIATION);
   const [consoleEntries, setConsoleEntries] = useState<ConsoleEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
@@ -55,7 +54,7 @@ export default function App() {
       const response = await submitDrawing({
         turn, totalTurns, width: CANVAS_WIDTH, height: CANVAS_HEIGHT, image, actions,
         contextActions: [...acceptedActionsRef.current, ...actions], mode: aiMode, greedyIterations,
-        subjectSource, greedyObjective, variation,
+        subjectSource, greedyObjective, variation: DEFAULT_VARIATION,
       });
       const { report } = response;
       if (report) setConsoleEntries((entries) => [...entries, { report, kept: null }]);
@@ -72,7 +71,7 @@ export default function App() {
     }
   // acceptCandidate only reads refs and state setters.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, turn, totalTurns, aiMode, greedyIterations, subjectSource, greedyObjective, variation]);
+  }, [phase, turn, totalTurns, aiMode, greedyIterations, subjectSource, greedyObjective]);
 
   /** Put a candidate on the canvas, remember its strokes, and move to the next turn (or finish). */
   const acceptCandidate = async (candidate: AICandidate, index: number) => {
@@ -196,7 +195,7 @@ export default function App() {
       <header className="app-header">
         <h1>Co-Drawing with AI</h1>
         <div className="turn-info">
-          <span className="turn-badge">Turn {turn} / {totalTurns ?? 'N/A'}</span>
+          <span className="turn-badge">{totalTurns === null ? `Turn ${turn}` : `Turn ${turn} / ${totalTurns}`}</span>
           <span className={`status status-${phase}`} role="status">
             {phase === 'ai' && <span className="spinner" aria-hidden />}
             {status}
@@ -224,8 +223,7 @@ export default function App() {
         iterations={greedyIterations} onIterationsChange={setGreedyIterations}
         settingsDisabled={phase === 'ai'}
         subjectSource={subjectSource} onSubjectSourceChange={setSubjectSource}
-        objective={greedyObjective} onObjectiveChange={setGreedyObjective}
-        variation={variation} onVariationChange={setVariation} />
+        objective={greedyObjective} onObjectiveChange={setGreedyObjective} />
 
       {error && <div className="banner banner-error" role="alert">
         <strong>Couldn't continue:</strong> {error}

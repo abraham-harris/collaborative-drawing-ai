@@ -4,7 +4,7 @@ import type { AIMode, GreedyObjective, SubjectSource, Variation } from './types'
 export const INK_LIMIT = 300;
 
 /** Default and maximum number of turns in a game (editable on the page; "Finish drawing" ends early). */
-export const DEFAULT_TURNS = 5;
+export const DEFAULT_TURNS: number | null = null;
 export const MAX_TURNS = 20;
 
 /** Where the AI's subjects come from (editable on the page). */

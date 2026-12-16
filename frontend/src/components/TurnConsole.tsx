@@ -220,7 +220,9 @@ export default function TurnConsole({ entries, onClear }: Props) {
         {entries.map((entry, i) => (
           <div className="console-entry" key={i}>
             <div className="console-title">
-              ── Turn {entry.report.turn}/{entry.report.totalTurns ?? 'N/A'} · {modeLabel(entry.report.mode)}
+              ── {entry.report.totalTurns === null
+                ? `Turn ${entry.report.turn}`
+                : `Turn ${entry.report.turn}/${entry.report.totalTurns}`} · {modeLabel(entry.report.mode)}
             </div>
             {lines(entry).map((l) => (
               <div className="console-line" key={l.key}>
